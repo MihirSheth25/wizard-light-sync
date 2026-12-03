@@ -57,7 +57,7 @@ class Controller:
         self.display = {}                 # ip -> (rgb or None, dim, words) when nothing is syncing
         self.current_scene = None         # (scene id, target key) while a scene plays from the app
         self.status = ""
-        self.side_display = None          # "left" or "right" when Windows shows a second display
+        self.side_display = None          # "left", "right", "top" or "bottom" when Windows shows a second display
         self.monitor_list = self.monitors()   # the displays Windows shows, refreshed while the window is open
         self.visible = True               # is the window showing; work for it pauses when hidden
         self.quitting = False
@@ -207,10 +207,10 @@ class Controller:
             room = self.room_of(ip)
             lights.append({"ip": ip, "name": b.get("name", ip), "zone": b.get("zone", "Full screen"),
                            "enabled": b.get("enabled", True), "scale": b.get("brightness_scale", 100),
-                           "display": b.get("display", 0),
+                           "display": b.get("display", 0), "area": b.get("area"),
                            "room": room["id"] if room else None,
                            "rgb": list(rgb) if rgb else None, "dim": dim, "words": words or "",
-                           "side": W_side(b.get("zone", "Full screen"), len(lights))})
+                           "side": W_side(b.get("zone", "Full screen"), len(lights), b.get("area"))})
         eng = self.engine if self.syncing() else None
         settings = {k: v for k, v in s.items() if k not in ("bulbs", "rooms", "schedules", "music_profiles",
                                                             "music_user_defaults")}
@@ -422,8 +422,13 @@ class Controller:
         return {"ok": True, "message": f"Added {ip}."}
 
     def set_light(self, ip, key, value):
-        if key not in ("name", "zone", "enabled", "brightness_scale", "display"):
+        if key not in ("name", "zone", "enabled", "brightness_scale", "display", "area"):
             return False
+        if key == "area":
+            value = W.valid_area(value)
+            if value is None:
+                return False
+            value = [round(v, 4) for v in value]
         if key == "name":
             value = " ".join(str(value).split())[:40] or ip
         if key == "display":
@@ -704,7 +709,11 @@ class Controller:
                     if others:
                         o = others[0]
                         dx = (o["left"] + o["width"] / 2) - (cap["left"] + cap["width"] / 2)
-                        side = "left" if dx < 0 else "right"
+                        dy = (o["top"] + o["height"] / 2) - (cap["top"] + cap["height"] / 2)
+                        if abs(dy) > abs(dx):
+                            side = "top" if dy < 0 else "bottom"
+                        else:
+                            side = "left" if dx < 0 else "right"
                 except Exception:
                     side = None
                 mons = self.monitors()
@@ -790,6 +799,46 @@ class Controller:
         self.save_soon()
         self.changed()
         return {"ok": True}
+
+    def rename_preset(self, old, new):
+        new = " ".join(str(new).split())[:30]
+        if old == "Default" or old not in self.settings["screen_presets"]:
+            return {"ok": False, "message": "This preset cannot be renamed."}
+        if not new:
+            return {"ok": False, "message": "Type a name for the preset first."}
+        if new != old and new in self.settings["screen_presets"]:
+            return {"ok": False, "message": f"There is already a preset called {new}."}
+        with self.lock:
+            # rebuild the dict so the renamed preset keeps its place in the list
+            self.settings["screen_presets"] = {(new if k == old else k): v
+                                               for k, v in self.settings["screen_presets"].items()}
+            if self.settings["screen_preset"] == old:
+                self.settings["screen_preset"] = new
+        self.save_soon()
+        self.changed()
+        return {"ok": True}
+
+    def display_snapshot(self, index):
+        """A small picture of one display, for drawing a custom area on. Returns a data URL."""
+        try:
+            import base64
+            import io
+            import mss
+            from PIL import Image
+            grabber = getattr(mss, "MSS", None) or mss.mss
+            with grabber() as sct:
+                mons = sct.monitors
+                i = index if isinstance(index, int) and 0 < index < len(mons) else self.settings["monitor"]
+                i = i if 0 < i < len(mons) else 1
+                shot = sct.grab(mons[i])
+            img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            img.thumbnail((1280, 1280))
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=80)
+            return {"ok": True, "image": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(),
+                    "width": img.width, "height": img.height}
+        except Exception as e:
+            return {"ok": False, "message": f"Could not capture the display: {e}"}
 
     def delete_preset(self, name):
         if name == "Default":
@@ -878,8 +927,11 @@ class Controller:
         W.save_settings(self.get_settings())
 
 
-def W_side(zone, index):
+def W_side(zone, index, area=None):
     """Which side of the monitor a light sits on in the room picture."""
+    if zone == "Custom area" and W.valid_area(area):
+        a = W.valid_area(area)
+        return "left" if a[0] + a[2] < 1 else "right"
     if "left" in zone.lower():
         return "left"
     if "right" in zone.lower():

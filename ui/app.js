@@ -113,6 +113,7 @@ let pageSig = "", drawerSig = "";
 let updaters = [], drawerUpdaters = [], liveHooks = [];
 let stageCanvases = new Set();
 let pendingPreset = false;
+let renamingPreset = false;      // the preset name is being edited in place
 let sink = null;          // when set, new controls register their refresh here (used by dialogs)
 let drawerBuilding = false;
 let drawerRename = null;   // starts renaming the light or room open in the drawer
@@ -237,13 +238,57 @@ function renderNow() {
 // ------------------------------------------------------------------ navigation and page rendering
 function go(p) {
   if (p === page) return;
-  page = p; pendingPreset = false;
+  page = p; pendingPreset = false; renamingPreset = false;
   renderPage(true); renderChrome();
   $("#content").scrollTop = 0;
 }
 
 // ---- displays: the Screen sync page picks one, and each light can follow another
 const mainDisplay = () => MONITORS.find(m => m.index === S.settings.monitor) || MONITORS[0] || { name: "Display 1", index: 1 };
+function setZone(ip, v) {
+  if (v === "Custom area") areaModal(ip); else api.set_light(ip, "zone", v);
+}
+
+function areaModal(ip) {
+  const l = lightByIp(ip); if (!l) return;
+  const idx = l.display && MONITORS.some(m => m.index === l.display) ? l.display : mainDisplay().index;
+  const disp = MONITORS.find(m => m.index === idx) || mainDisplay();
+  let area = l.area ? [...l.area] : null, start = null;
+  const img = h("img", { class: "area-img", alt: `Picture of ${disp.name}`, draggable: "false" });
+  const box = h("div", { class: "area-box" });
+  const wrap = h("div", { class: "area-wrap" }, img, box);
+  const status = h("div", { class: "muted", style: { fontSize: "12px" } });
+  const useBtn = h("button", { class: "btn primary", text: "Use this area" });
+  const draw = () => {
+    const ok = area && area[2] - area[0] >= 0.02 && area[3] - area[1] >= 0.02;
+    box.style.display = area ? "" : "none"; useBtn.disabled = !ok;
+    if (area) Object.assign(box.style, { left: area[0] * 100 + "%", top: area[1] * 100 + "%", width: (area[2] - area[0]) * 100 + "%", height: (area[3] - area[1]) * 100 + "%" });
+  };
+  const at = e => { const r = wrap.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; };
+  wrap.addEventListener("pointerdown", e => { if (!img.src) return; start = at(e); wrap.setPointerCapture(e.pointerId); area = [start[0], start[1], start[0], start[1]]; draw(); });
+  wrap.addEventListener("pointermove", e => { if (!start) return; const p = at(e); area = [Math.min(start[0], p[0]), Math.min(start[1], p[1]), Math.max(start[0], p[0]), Math.max(start[1], p[1])]; draw(); });
+  wrap.addEventListener("pointerup", () => { start = null; draw(); });
+  const take = async () => {
+    status.textContent = `Taking a picture of ${disp.name}. WiZard steps aside for a moment.`;
+    const r = await api.display_snapshot(idx);
+    if (r && r.ok) { img.src = r.image; status.textContent = "Drag on the picture to mark the area. Drag again to redo it."; }
+    else status.textContent = (r && r.message) || "Could not take a picture of the display.";
+  };
+  useBtn.onclick = async () => {
+    if (useBtn.disabled) return;
+    await api.set_light(ip, "area", area.map(v => Math.round(v * 10000) / 10000));
+    await api.set_light(ip, "zone", "Custom area");
+    closeModal(); toast(`${l.name} now follows its custom area.`);
+  };
+  draw();
+  showModal(h("div", { class: "modal wide" }, h("h2", { text: `Custom area for ${l.name}` }),
+    h("div", { class: "stack" }, wrap, status),
+    h("div", { class: "modal-foot" },
+      h("button", { class: "btn ghost", text: "Retake picture", style: { marginRight: "auto" }, onclick: take }),
+      h("button", { class: "btn ghost", text: "Cancel", onclick: closeModal }), useBtn)));
+  take();
+}
+
 function displayChoices(ip, compact) {
   const own = lightByIp(ip)?.display || 0;
   const list = [{ value: 0, label: `Same as Screen sync (${mainDisplay().name})`, short: compact ? "Same as page" : "Same as Screen sync" }, { sep: true },
@@ -259,7 +304,7 @@ function signature(p) {
     case "lights": return L + "#" + R + "#" + S.discovering;
     case "rooms": return L + "#" + R;
     case "scenes": return L + "#" + R;
-    case "screen": return L + "#" + Object.keys(S.settings.screen_presets).join(",") + "#" + pendingPreset + "#" + MONITORS.map(m => m.label).join(",");
+    case "screen": return L + "#" + Object.keys(S.settings.screen_presets).join(",") + "#" + pendingPreset + renamingPreset + "#" + MONITORS.map(m => m.label).join(",");
     case "music": return S.settings.music_mode + "#" + L;
     case "schedules": return JSON.stringify(S.schedules) + L + R;
     default: return "static";
@@ -493,10 +538,16 @@ function drawStage(cv) {
   const wall = g.createLinearGradient(0, 0, 0, H); wall.addColorStop(0, "#121318"); wall.addColorStop(1, "#0c0d10");
   g.fillStyle = wall; g.fillRect(0, 0, W, H);
   // layout
-  const mw = 250 * sc, mh = 141 * sc, my = H * 0.42 - mh / 2, desk = my + mh + 28 * sc;
+  // the display being synced is the big monitor; a second display sits where Windows has it:
+  // beside it, above it, or in front of it when it is below
   const side = S.side_display, lw = 150 * sc, lh = 94 * sc, gap = 40 * sc;
+  const other = MONITORS.find(m => m.index !== mainDisplay().index), otherLaptop = other ? other.built_in !== false : true;
+  let mw = 250 * sc, mh = 141 * sc, my = H * 0.42 - mh / 2;
+  if (side === "top") { mw = 200 * sc; mh = 113 * sc; my = 100 * sc; }
+  if (side === "bottom") { mw = 200 * sc; mh = 113 * sc; my = 22 * sc; }
+  const desk = side === "bottom" ? my + mh + 84 * sc : my + mh + 28 * sc;   // below: the monitor stands tall behind it
   let mx, lx = null, left, right;
-  if (side) { const gx = (W - (mw + gap + lw)) / 2; if (side === "right") { mx = gx; lx = gx + mw + gap; } else { lx = gx; mx = gx + lw + gap; } left = gx; right = gx + mw + gap + lw; }
+  if (side === "left" || side === "right") { const gx = (W - (mw + gap + lw)) / 2; if (side === "right") { mx = gx; lx = gx + mw + gap; } else { lx = gx; mx = gx + lw + gap; } left = gx; right = gx + mw + gap + lw; }
   else { mx = (W - mw) / 2; left = mx; right = mx + mw; }
   // bulbs: left and right of the desk
   const sides = { left: [], right: [] };
@@ -519,16 +570,34 @@ function drawStage(cv) {
   g.restore();
   // desk line
   g.fillStyle = "rgba(255,255,255,0.03)"; g.fillRect(0, desk, W, H - desk);
-  // laptop
+  // the second display: a laptop for a built-in screen, otherwise a small monitor
   const round = (x, y, w, hgt, r) => { g.beginPath(); g.roundRect(x, y, w, hgt, r); };
+  const windows = (x, y, w, hgt) => {               // two app windows on its screen
+    const k = w / 150;
+    g.fillStyle = "#23262e"; round(x + 14 * k, y + 14 * k * hgt / (94 * k), 70 * k, 44 * k * hgt / (94 * k), 3 * k); g.fill();
+    g.fillStyle = "#2b2f38"; round(x + 64 * k, y + 30 * k * hgt / (94 * k), 70 * k, 46 * k * hgt / (94 * k), 3 * k); g.fill();
+  };
+  const laptop = (x, w, hgt) => {
+    const y = desk - 7 * sc - hgt, bz = 4 * sc * w / lw;
+    round(x - bz, y - bz, w + 2 * bz, hgt + 2 * bz, 6 * sc); g.fillStyle = "#0a0b0e"; g.fill(); g.strokeStyle = "#2c3038"; g.lineWidth = 1; g.stroke();
+    g.fillStyle = "#15171c"; g.fillRect(x, y, w, hgt);
+    g.fillStyle = "#1e2128"; g.fillRect(x, y + hgt - 8 * sc * w / lw, w, 8 * sc * w / lw);
+    windows(x, y, w, hgt);
+    g.fillStyle = "#30343d"; g.beginPath(); g.moveTo(x - bz, desk - 7 * sc); g.lineTo(x + w + bz, desk - 7 * sc); g.lineTo(x + w + bz + 14 * sc, desk); g.lineTo(x - bz - 14 * sc, desk); g.closePath(); g.fill();
+  };
+  const screen = (x, y, w, hgt, stand) => {
+    const bz = 4 * sc;
+    if (stand) { g.fillStyle = "#30343d"; g.fillRect(x + w / 2 - 5 * sc, y + hgt, 10 * sc, desk - (y + hgt) - 4 * sc); round(x + w / 2 - 30 * sc, desk - 5 * sc, 60 * sc, 5 * sc, 2 * sc); g.fill(); }
+    round(x - bz, y - bz, w + 2 * bz, hgt + 2 * bz, 6 * sc); g.fillStyle = "#0a0b0e"; g.fill(); g.strokeStyle = "#2c3038"; g.lineWidth = 1; g.stroke();
+    g.fillStyle = "#15171c"; g.fillRect(x, y, w, hgt);
+    windows(x, y, w, hgt);
+  };
   if (lx != null) {
-    const ly = desk - 7 * sc - lh, bz = 4 * sc;
-    round(lx - bz, ly - bz, lw + 2 * bz, lh + 2 * bz, 6 * sc); g.fillStyle = "#0a0b0e"; g.fill(); g.strokeStyle = "#2c3038"; g.lineWidth = 1; g.stroke();
-    g.fillStyle = "#15171c"; g.fillRect(lx, ly, lw, lh);
-    g.fillStyle = "#1e2128"; g.fillRect(lx, ly + lh - 8 * sc, lw, 8 * sc);
-    g.fillStyle = "#23262e"; round(lx + 14 * sc, ly + 14 * sc, 70 * sc, 44 * sc, 3 * sc); g.fill();
-    g.fillStyle = "#2b2f38"; round(lx + 64 * sc, ly + 30 * sc, 70 * sc, 46 * sc, 3 * sc); g.fill();
-    g.fillStyle = "#30343d"; g.beginPath(); g.moveTo(lx - bz, desk - 7 * sc); g.lineTo(lx + lw + bz, desk - 7 * sc); g.lineTo(lx + lw + bz + 14 * sc, desk); g.lineTo(lx - bz - 14 * sc, desk); g.closePath(); g.fill();
+    if (otherLaptop) laptop(lx, lw, lh);
+    else screen(lx, desk - 26 * sc - lh, lw, lh, true);
+  } else if (side === "top") {
+    const tw = 128 * sc, th = 72 * sc;
+    screen(mx + (mw - tw) / 2, 14 * sc, tw, th, false);
   }
   // monitor
   const bz = 5 * sc;
@@ -537,8 +606,13 @@ function drawStage(cv) {
   g.fillStyle = art.kind === "off" ? "#0b0c0f" : "#14161b"; g.fillRect(mx, my, mw, mh);
   paintArt(g, art, mx, my, mw, mh, sc, sc < 0.7);
   const sx = mx + mw / 2;
-  g.fillStyle = "#30343d"; g.fillRect(sx - 7 * sc, my + mh + bz, 14 * sc, 20 * sc);
-  round(sx - 46 * sc, my + mh + 22 * sc, 92 * sc, desk - (my + mh + 22 * sc), 3 * sc); g.fill();
+  g.fillStyle = "#30343d"; g.fillRect(sx - 7 * sc, my + mh + bz, 14 * sc, desk - 6 * sc - (my + mh + bz));
+  round(sx - 46 * sc, desk - 6 * sc, 92 * sc, 6 * sc, 3 * sc); g.fill();
+  if (side === "bottom") {
+    const bw = 120 * sc, bh = 72 * sc;
+    if (otherLaptop) laptop(sx - bw / 2, bw, bh);
+    else screen(sx - bw / 2, desk - 8 * sc - bh, bw, bh, false);
+  }
   // bulbs and their names
   const small = sc < 0.7;
   const arcs = new Path2D(BULB_ARCS), bars = new Path2D(BULB_BARS);
@@ -755,7 +829,17 @@ function pageScreen(c) {
   const status = h("div", { class: "muted", style: { marginTop: "10px" } });
   const saveBtn = h("button", { class: "btn primary", text: "Save" });
   let presetRow;
-  if (pendingPreset) {
+  if (renamingPreset) {
+    const old = S.settings.screen_preset;
+    const nameBox = h("input", { class: "text", value: old, style: { width: "220px" }, maxlength: 30 });
+    const done = () => { renamingPreset = false; renderPage(false); };
+    const rename = async () => { const r = await api.rename_preset(old, nameBox.value); if (r.ok) done(); else { status.textContent = r.message; status.style.color = "var(--danger)"; nameBox.focus(); } };
+    nameBox.addEventListener("keydown", e => { if (e.key === "Enter") rename(); if (e.key === "Escape") done(); });
+    saveBtn.textContent = "Rename"; saveBtn.onclick = rename;
+    presetRow = h("div", { class: "row" }, nameBox, saveBtn, h("button", { class: "btn ghost", text: "Cancel", onclick: done }));
+    status.textContent = "Type the new name, then click Rename.";
+    setTimeout(() => { nameBox.focus(); nameBox.select(); }, 30);
+  } else if (pendingPreset) {
     const nameBox = h("input", { class: "text", placeholder: "Name the new preset", style: { width: "220px" }, maxlength: 30 });
     const create = async () => { const r = await api.create_preset(nameBox.value); if (r.ok) { pendingPreset = false; renderPage(false); } else { status.textContent = r.message; status.style.color = "var(--danger)"; nameBox.focus(); } };
     nameBox.addEventListener("keydown", e => { if (e.key === "Enter") create(); if (e.key === "Escape") { pendingPreset = false; renderPage(false); } });
@@ -767,15 +851,16 @@ function pageScreen(c) {
   } else {
     saveBtn.onclick = () => api.save_preset();
     const del = confirmBtn("Delete", () => api.delete_preset(S.settings.screen_preset));
+    const ren = h("button", { class: "btn ghost", text: "Rename", onclick: () => { renamingPreset = true; renderPage(false); } });
     presetRow = h("div", { class: "row" },
       select(presetChoices, () => S.settings.screen_preset, v => { if (v === "__new__") { pendingPreset = true; renderPage(false); } else api.pick_preset(v); }, 220),
-      saveBtn, del);
+      saveBtn, ren, del);
     onUpdate(() => {
       const changed = S.preset_changed;
       saveBtn.disabled = !changed;
       status.textContent = changed ? `Changed since you picked ${S.settings.screen_preset}. Save to keep it.` : `Using the ${S.settings.screen_preset} preset.`;
       status.style.color = changed ? "var(--accent)" : "";
-      del.disabled = S.settings.screen_preset === "Default";
+      del.disabled = ren.disabled = S.settings.screen_preset === "Default";
     });
   }
   const displayNote = h("div", { class: "muted", style: { fontSize: "12px" } });
@@ -802,7 +887,9 @@ function pageScreen(c) {
       settingSlider("min_brightness", "Lowest", 10, 100, 1, v => v + "%"),
       settingSlider("max_brightness", "Highest", 10, 100, 1, v => v + "%"),
       settingSlider("brightness_gain", "Response", 0.5, 6, 0.1, v => f(v, 1) + "x"),
-      settingSlider("fixed_brightness", "Fixed level", 10, 100, 1, v => v + "%"))),
+      settingSlider("fixed_brightness", "Fixed level", 10, 100, 1, v => v + "%"),
+      settingSlider("motion_boost", "Motion boost", 0, 100, 5, v => +v ? v + "%" : "Off"),
+      h("div", { class: "muted", style: { fontSize: "12px", marginLeft: "184px" }, text: "Brightens the lights during fast action, such as explosions or quick camera moves." }))),
     card("Dark scenes", "What the lights do when the screen is almost black.", h("div", { class: "fields" },
       h("div", { class: "field two" }, h("label", { text: "When the screen is dark" }), h("div", {}, select(STATIC.dark_scene, () => S.settings.dark_scene, v => api.set_setting("dark_scene", v), 220))),
       settingSlider("dark_threshold", "Counts as dark below", 0, 0.2, 0.01, v => f(v, 2)))),
@@ -821,10 +908,10 @@ function pageScreen(c) {
           toggle(() => lightByIp(l.ip)?.enabled, v => api.set_light(l.ip, "enabled", v), `Include ${l.name} in sync`)),
         h("div", { class: "zone-picks" },
           select(() => displayChoices(l.ip, true), () => lightByIp(l.ip)?.display || 0, v => api.set_light(l.ip, "display", +v)),
-          select(STATIC.zones, () => lightByIp(l.ip)?.zone, v => api.set_light(l.ip, "zone", v))))
+          select(STATIC.zones, () => lightByIp(l.ip)?.zone, v => setZone(l.ip, v))))
     : h("div", { class: "row" },
         orbLive(l.ip), h("div", { class: "tile-body" }, h("div", { class: "tile-name", style: { fontSize: "13px" }, text: l.name })),
-        select(STATIC.zones, () => lightByIp(l.ip)?.zone, v => api.set_light(l.ip, "zone", v), 150),
+        select(STATIC.zones, () => lightByIp(l.ip)?.zone, v => setZone(l.ip, v), 150),
         toggle(() => lightByIp(l.ip)?.enabled, v => api.set_light(l.ip, "enabled", v), `Include ${l.name} in sync`))));
   const right = h("div", { class: "stack sticky" }, stage(220),
     card("Lights and screen areas", multi ? "Each light follows a display and a part of it. Switch a light off here to leave it out of sync."
@@ -1019,7 +1106,7 @@ function drawerSignature() {
   if (!drawerKey) return "";
   const room = drawerKey.startsWith("room:") ? roomById(drawerKey.slice(5)) : null;
   const light = drawerKey.startsWith("light:") ? lightByIp(drawerKey.slice(6)) : null;
-  return [drawerKey, drawerTab, ctlMode, room && room.lights.join(","), room && room.name, light && [light.name, light.room].join("|"),
+  return [drawerKey, drawerTab, ctlMode, room && room.lights.join(","), room && room.name, light && [light.name, light.room, light.zone].join("|"),
     S.rooms.map(r => r.id + r.name).join(), S.lights.map(l => l.ip + l.name + l.room).join(),
     drawerTab === "Schedules" ? JSON.stringify(S.schedules.filter(x => x.target === drawerKey)) : ""].join("#");
 }
@@ -1147,7 +1234,9 @@ function drawerLightSettings(body, key) {
     card("Room", null, select(roomChoices, () => lightByIp(ip)?.room || "", v => v === "__new__" ? roomModal([ip]) : api.set_light_room(ip, v || null))),
     card("Sync", "How this light behaves during screen and music sync.", h("div", { class: "fields" },
       h("div", { class: "field two", style: { gridTemplateColumns: "130px 1fr" } }, h("label", { text: "Display" }), select(() => displayChoices(ip), () => lightByIp(ip)?.display || 0, v => api.set_light(ip, "display", +v))),
-      h("div", { class: "field two", style: { gridTemplateColumns: "130px 1fr" } }, h("label", { text: "Screen area" }), select(STATIC.zones, () => lightByIp(ip)?.zone, v => api.set_light(ip, "zone", v))),
+      h("div", { class: "field two", style: { gridTemplateColumns: "130px 1fr" } }, h("label", { text: "Screen area" }), select(STATIC.zones, () => lightByIp(ip)?.zone, v => setZone(ip, v))),
+      lightByIp(ip)?.zone === "Custom area" ? h("div", { class: "field two", style: { gridTemplateColumns: "130px 1fr" } }, h("label", { text: "" }),
+        h("div", {}, h("button", { class: "btn", text: "Redraw custom area", onclick: () => areaModal(ip) }))) : null,
       h("div", { class: "field", style: { gridTemplateColumns: "130px 1fr 50px" } }, h("label", { text: "Brightness limit" }), scale, scaleVal),
       h("div", { class: "field two", style: { gridTemplateColumns: "1fr auto" } }, h("label", { text: "Include in screen and music sync" }), toggle(() => lightByIp(ip)?.enabled, v => api.set_light(ip, "enabled", v))))),
     card("This light", `IP address ${l.ip}`, h("div", { class: "row" },

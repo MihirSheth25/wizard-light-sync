@@ -319,3 +319,10 @@ input[type=time]::-webkit-calendar-picker-indicator { filter: invert(0.7); }
 .zone-picks { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 8px; }
 .zone-picks .select > button { min-width: 0; }
 .select .sel-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* custom area editor */
+.modal.wide { width: 860px; }
+.area-wrap { position: relative; border-radius: 8px; overflow: hidden; background: #000; cursor: crosshair; user-select: none; touch-action: none; min-height: 120px; }
+.area-img { display: block; width: 100%; height: auto; pointer-events: none; }
+.area-box { position: absolute; border: 2px solid var(--accent); border-radius: 3px; background: rgba(139, 124, 255, 0.12);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.5); pointer-events: none; }

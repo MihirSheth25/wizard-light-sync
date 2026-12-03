@@ -192,6 +192,21 @@ class Api:
     def delete_preset(self, name):
         return self._ctl.delete_preset(name)
 
+    def rename_preset(self, old, new):
+        return self._ctl.rename_preset(old, new)
+
+    def display_snapshot(self, index):
+        """Takes the picture with WiZard minimized, so the window does not hide what is under it."""
+        win = getattr(self._host, "window", None)
+        if win is None:
+            return self._ctl.display_snapshot(index)
+        try:
+            win.minimize()
+            time.sleep(0.5)
+            return self._ctl.display_snapshot(index)
+        finally:
+            win.restore()
+
     def set_music_default(self):
         self._ctl.set_music_default()
 
@@ -668,15 +683,40 @@ def listen_for_show(srv, host):
             try:
                 conn, _ = srv.accept()
                 with conn:
-                    if conn.recv(16).startswith(b"show"):
+                    msg = conn.recv(16)
+                    if msg.startswith(b"show"):
                         host.show()
+                    elif msg.startswith(b"quit"):          # sent by the installer before it updates the app
+                        threading.Thread(target=host.quit, daemon=True).start()
             except OSError:
                 return
 
     threading.Thread(target=loop, daemon=True).start()
 
 
+def ask_running_to_quit():
+    """WiZard.exe --quit: asks a running WiZard to exit the normal way (lights back to Cozy), then waits for it."""
+    try:
+        with socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=1) as c:
+            c.sendall(b"quit")
+    except OSError:
+        return                                  # nothing running
+    for _ in range(50):                         # up to 5 seconds
+        time.sleep(0.1)
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
+            return                              # the port is free: it has exited
+        except OSError:
+            pass
+        finally:
+            probe.close()
+
+
 def main():
+    if "--quit" in sys.argv:
+        ask_running_to_quit()
+        return
     srv = claim_single_instance()
     if srv is None:
         return   # the running WiZard has been brought to the front

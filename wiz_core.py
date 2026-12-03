@@ -24,13 +24,14 @@ SINGLE_INSTANCE_PORT = 38917   # only one WiZard runs at a time; a second launch
 WIZ_PORT = 38899
 
 ZONES = ["Full screen", "Left half", "Right half", "Top half", "Bottom half", "Center",
-         "Top left", "Top right", "Bottom left", "Bottom right"]
+         "Top left", "Top right", "Bottom left", "Bottom right", "Custom area"]
 COLOR_MODES = ["Vivid", "Average", "Dominant"]
 BRIGHTNESS_MODES = ["Follow screen", "Fixed"]
 DARK_SCENE = ["Dim warm white", "Keep last color", "Turn off"]
 
 DEFAULTS = {
     "monitor": 1,
+    "motion_boost": 0,          # percent; brightens lights during fast on-screen motion, 0 = off
     "fps": 10,
     "smoothing": 0.5,
     "saturation": 2.0,
@@ -85,7 +86,7 @@ DEFAULTS = {
 SCREEN_KEYS = ("color_mode", "saturation", "smoothing", "fps", "change_threshold", "brightness_mode",
                "min_brightness", "max_brightness", "brightness_gain", "fixed_brightness", "dark_scene",
                "dark_threshold", "ignore_black_bars", "crop_top", "crop_bottom", "crop_left", "crop_right",
-               "sample_step")
+               "sample_step", "motion_boost")
 # The music settings each style keeps for itself (everything on the Music sync page but the style)
 MUSIC_KEYS = tuple(k for k in DEFAULTS if k.startswith("music_")
                    and k not in ("music_mode", "music_profiles", "music_user_defaults"))
@@ -232,8 +233,26 @@ def restore_params(state):
 
 # ======================================================================= color math
 
-def crop_zone(frame, zone):
+def valid_area(area):
+    """A custom area is [left, top, right, bottom] as fractions of the display, at least 2 percent each way."""
+    try:
+        x0, y0, x1, y1 = (float(v) for v in area)
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1) or x1 - x0 < 0.02 or y1 - y0 < 0.02:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def crop_zone(frame, zone, area=None):
     h, w = frame.shape[:2]
+    if zone == "Custom area":
+        a = valid_area(area)
+        if a is None:
+            return frame
+        x0, x1 = int(a[0] * w), max(int(a[0] * w) + 1, int(round(a[2] * w)))
+        y0, y1 = int(a[1] * h), max(int(a[1] * h) + 1, int(round(a[3] * h)))
+        return frame[y0:y1, x0:x1]
     hh, hw = h // 2, w // 2
     return {
         "Left half": frame[:, :hw], "Right half": frame[:, hw:],
@@ -562,6 +581,21 @@ def display_names():
         return {}
 
 
+def motion_level(region, prev_luma, key, level):
+    """
+    How much the picture in a region moved since the last frame, 0 to 1, from the change in brightness
+    of a quarter of its pixels. Rises at once and falls back over about half a second, so a burst of action
+    lifts the lights without flicker. Costs about 0.1 ms per region.
+    """
+    luma = region[::2, ::2].astype(np.int16).sum(axis=2)
+    prev = prev_luma.get(key)
+    prev_luma[key] = luma
+    if prev is None or prev.shape != luma.shape:
+        return level * 0.8
+    change = float(np.abs(luma - prev).mean()) / 765
+    return max(min(1.0, change / 0.12), level * 0.8)
+
+
 class ScreenEngine(BulbEngine):
     """Captures the screen and drives the bulbs. Reads settings live every frame."""
     kind = "Screen"
@@ -573,6 +607,7 @@ class ScreenEngine(BulbEngine):
             self.error = "Screen capture needs the mss package. Run: pip install mss"
             return
         smooth, last_sent = {}, {}
+        prev_luma, motion = {}, {}      # per (display, area): last frame's brightness map and the motion level
         frames, fps_t0 = 0, time.perf_counter()
         grabber = getattr(mss, "MSS", None) or mss.mss
         with grabber() as sct:
@@ -595,6 +630,7 @@ class ScreenEngine(BulbEngine):
                     return frames_now[idx]
 
                 picked = {}           # (display, screen area) -> its color this frame, shared by lights on it
+                boost = max(0.0, min(100.0, float(s.get("motion_boost", 0)))) / 100
                 for ip, b in bulbs.items():
                     if self.held(ip):
                         last_sent.pop(ip, None)
@@ -602,9 +638,14 @@ class ScreenEngine(BulbEngine):
                     own = b.get("display", 0)     # 0 means: follow the display chosen on the Screen sync page
                     idx = own if isinstance(own, int) and 0 < own < len(sct.monitors) else main_idx
                     zone = b.get("zone", "Full screen")
-                    if (idx, zone) not in picked:
-                        picked[idx, zone] = pick_color(crop_zone(frame_of(idx), zone), s["color_mode"], s["saturation"])
-                    r, g, bl, bright = picked[idx, zone]
+                    area = valid_area(b.get("area")) if zone == "Custom area" else None
+                    key = (idx, zone, area)
+                    if key not in picked:
+                        region = crop_zone(frame_of(idx), zone, area)
+                        picked[key] = pick_color(region, s["color_mode"], s["saturation"])
+                        if boost:
+                            motion[key] = motion_level(region, prev_luma, key, motion.get(key, 0.0))
+                    r, g, bl, bright = picked[key]
                     a = max(0.0, min(0.95, float(s["smoothing"])))
                     new = np.array([r, g, bl, bright], dtype=np.float32)
                     prev = smooth.get(ip)
@@ -617,6 +658,8 @@ class ScreenEngine(BulbEngine):
                     else:
                         lo, hi = s["min_brightness"], max(s["min_brightness"], s["max_brightness"])
                         dim = lo + (hi - lo) * min(1.0, sbright * s["brightness_gain"])
+                    if boost:
+                        dim = min(100, dim + boost * motion.get(key, 0.0) * 40)
                     dim = int(max(10, min(100, dim * b.get("brightness_scale", 100) / 100)))
 
                     is_dark = sbright < s["dark_threshold"] or max(sr, sg, sb) < 1
