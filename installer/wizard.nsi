@@ -61,12 +61,28 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 ${PUBLISHER}. MIT License."
   Pop $0
   nsExec::Exec 'taskkill /IM WiZard.exe /F'
   Pop $0
-  Sleep 300
+!macroend
+
+; Windows keeps an exe locked for a moment after its process ends, so wait until the old file can be
+; removed (up to 10 seconds) before copying the new one over it.
+!macro WaitForFile FILE ID
+  StrCpy $1 0
+  wait_${ID}:
+    IfFileExists "${FILE}" 0 free_${ID}
+    ClearErrors
+    Delete "${FILE}"
+    IfErrors 0 free_${ID}
+    IntOp $1 $1 + 1
+    IntCmp $1 50 free_${ID}
+    Sleep 200
+    Goto wait_${ID}
+  free_${ID}:
 !macroend
 
 Section "${APP}" SecApp
   SectionIn RO
   !insertmacro CloseRunning
+  !insertmacro WaitForFile "$INSTDIR\WiZard.exe" inst
 
   SetOutPath "$INSTDIR"
   File "..\dist\WiZard.exe"
@@ -99,7 +115,7 @@ SectionEnd
 
 Section "Uninstall"
   !insertmacro CloseRunning
-  Delete "$INSTDIR\WiZard.exe"
+  !insertmacro WaitForFile "$INSTDIR\WiZard.exe" uninst
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   RMDir /r "$INSTDIR\licenses"
