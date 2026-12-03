@@ -334,4 +334,9 @@ input[type=time]::-webkit-calendar-picker-indicator { filter: invert(0.7); }
 .drawer .behavior-row .field.two { grid-template-columns: 130px minmax(0, 1fr) !important; }
 .beh-dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
 .beh-dot.on { border-color: #fff; }
-.color-input { width: 30px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
+.beh-picker { position: relative; display: inline-block; box-sizing: border-box; overflow: hidden;
+  background: conic-gradient(from 90deg, #ff3b3b, #ffd23b, #45e05a, #3bd9e0, #3b6cff, #b23bff, #ff3bb0, #ff3b3b); }
+.beh-picker::after { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: var(--picked, transparent);
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.35); opacity: 1; }
+.beh-picker:not(.on)::after { box-shadow: none; }
+.beh-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }

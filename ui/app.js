@@ -329,11 +329,20 @@ function behaviorDetail(level, target, m, own) {
     first = line("White", k, kVal);
   } else {
     const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
-    const custom = h("input", { type: "color", class: "color-input", title: "Pick any color" });
+    // the last dot is a color picker: a hue wheel that opens Windows' color chooser
+    const custom = h("input", { type: "color", "aria-label": "Pick any color" });
     custom.addEventListener("change", () => send({ rgb: [1, 3, 5].map(i => parseInt(custom.value.slice(i, i + 2), 16)) }));
+    const picker = h("label", { class: "beh-dot beh-picker", title: "Pick any color" }, custom);
     const swatches = h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-      STATIC.quick_colors.map(c => h("button", { class: "beh-dot", title: hueName(c), "data-c": c.join(","), style: { background: rgbCss(c) }, onclick: () => send({ rgb: c }) })), custom);
-    reg(() => { const c = own()?.rgb; if (c) { custom.value = hex(c); swatches.querySelectorAll(".beh-dot").forEach(b => b.classList.toggle("on", b.dataset.c === c.join(","))); } });
+      STATIC.quick_colors.map(c => h("button", { class: "beh-dot", title: hueName(c), "data-c": c.join(","), style: { background: rgbCss(c) }, onclick: () => send({ rgb: c }) })), picker);
+    reg(() => {
+      const c = own()?.rgb; if (!c) return;
+      custom.value = hex(c);
+      let quick = false;
+      swatches.querySelectorAll("button.beh-dot").forEach(b => { const on = b.dataset.c === c.join(","); b.classList.toggle("on", on); quick = quick || on; });
+      picker.classList.toggle("on", !quick);                 // a color from the picker: ring it and show it in the middle
+      picker.style.setProperty("--picked", quick ? "transparent" : rgbCss(c));
+    });
     first = line("Color", swatches);
   }
   return h("div", { class: "behavior-detail" }, first, line("Brightness", dim, dimVal));
