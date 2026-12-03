@@ -332,6 +332,6 @@ input[type=time]::-webkit-calendar-picker-indicator { filter: invert(0.7); }
 .behavior-detail { display: grid; gap: 6px; margin: 6px 0 2px 164px; }
 .drawer .behavior-detail { margin-left: 0; }
 .drawer .behavior-row .field.two { grid-template-columns: 130px minmax(0, 1fr) !important; }
-.swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
-.swatch.on { border-color: #fff; }
+.beh-dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
+.beh-dot.on { border-color: #fff; }
 .color-input { width: 30px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }

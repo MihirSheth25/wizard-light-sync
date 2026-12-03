@@ -332,8 +332,8 @@ function behaviorDetail(level, target, m, own) {
     const custom = h("input", { type: "color", class: "color-input", title: "Pick any color" });
     custom.addEventListener("change", () => send({ rgb: [1, 3, 5].map(i => parseInt(custom.value.slice(i, i + 2), 16)) }));
     const swatches = h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-      STATIC.quick_colors.map(c => h("button", { class: "swatch", title: hueName(c), "data-c": c.join(","), style: { background: rgbCss(c) }, onclick: () => send({ rgb: c }) })), custom);
-    reg(() => { const c = own()?.rgb; if (c) { custom.value = hex(c); swatches.querySelectorAll(".swatch").forEach(b => b.classList.toggle("on", b.dataset.c === c.join(","))); } });
+      STATIC.quick_colors.map(c => h("button", { class: "beh-dot", title: hueName(c), "data-c": c.join(","), style: { background: rgbCss(c) }, onclick: () => send({ rgb: c }) })), custom);
+    reg(() => { const c = own()?.rgb; if (c) { custom.value = hex(c); swatches.querySelectorAll(".beh-dot").forEach(b => b.classList.toggle("on", b.dataset.c === c.join(","))); } });
     first = line("Color", swatches);
   }
   return h("div", { class: "behavior-detail" }, first, line("Brightness", dim, dimVal));
@@ -1189,8 +1189,8 @@ function pageSettings(c) {
     card("Closing the window", null, h("div", { class: "fields" },
       sw("Keep running in the tray when I close the window", "close_to_tray",
         TRAY ? "Schedules and sleep timers keep working. Click the tray icon and choose Exit to quit." : "The tray needs the pystray package. Run  python -m pip install pystray  and restart.", !TRAY))),
-    card("Exit", "When WiZard exits, each light follows its When WiZard exits choice above.", h("button", { class: "btn", text: "Exit WiZard", onclick: () => api.quit() })),
     card("Settings file", `Saved automatically to ${STATIC.settings_file}`, confirmBtn("Reset all settings", () => api.reset("all"))),
+    card("Exit", "When WiZard exits, each light follows its When WiZard exits choice above.", h("button", { class: "btn", text: "Exit WiZard", onclick: () => api.quit() })),
     card("About", "WiZard is an unofficial app. It is not affiliated with, endorsed by or sponsored by Signify, WiZ or Philips.")));
 }
 
