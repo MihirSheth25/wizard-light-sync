@@ -34,11 +34,12 @@ WiZard talks to WiZ bulbs over your home Wi-Fi. Nothing goes through a cloud ser
 
 | | |
 | --- | --- |
-| **Lights**, the home page<br><img src="docs/screenshots/lights.jpg" width="420" alt="Lights page"> | **Screen sync** with presets and screen areas<br><img src="docs/screenshots/screen-sync.jpg" width="420" alt="Screen sync page while syncing"> |
+| **Lights**, the home page<br><img src="docs/screenshots/lights.jpg" width="420" alt="Lights page"> | **Screen sync**, with the display to follow and each light's display and area<br><img src="docs/screenshots/screen-sync.jpg" width="420" alt="Screen sync page while syncing"> |
 | **Music sync** styles and rhythm settings<br><img src="docs/screenshots/music-sync.jpg" width="420" alt="Music sync page"> | **Scenes** for any light or room<br><img src="docs/screenshots/scenes.jpg" width="420" alt="Scenes page"> |
-| **Rooms**<br><img src="docs/screenshots/rooms.jpg" width="420" alt="Rooms page"> | **A room**, Control tab<br><img src="docs/screenshots/room-control.jpg" width="420" alt="Room control panel"> |
-| **A room**, Scenes tab<br><img src="docs/screenshots/room-scenes.jpg" width="420" alt="Room scenes panel"> | **A light**, Settings tab with Rename and Identify<br><img src="docs/screenshots/light-settings.jpg" width="420" alt="Light settings panel"> |
-| **Schedules**, adding a wake-up fade<br><img src="docs/screenshots/schedule.jpg" width="420" alt="Add schedule dialog"> | **Settings**<br><img src="docs/screenshots/settings.jpg" width="420" alt="Settings page"> |
+| **Rooms**<br><img src="docs/screenshots/rooms.jpg" width="420" alt="Rooms page"> | **A room**, Settings tab for all its lights at once<br><img src="docs/screenshots/room-settings.jpg" width="420" alt="Room settings panel"> |
+| **A room**, Control tab<br><img src="docs/screenshots/room-control.jpg" width="420" alt="Room control panel"> | **A room**, Scenes tab<br><img src="docs/screenshots/room-scenes.jpg" width="420" alt="Room scenes panel"> |
+| **A light**, Settings tab with display and default behavior<br><img src="docs/screenshots/light-settings.jpg" width="420" alt="Light settings panel"> | **Custom area**, drawn on a picture of the display<br><img src="docs/screenshots/custom-area.jpg" width="420" alt="Custom area editor"> |
+| **Schedules**, adding a wake-up fade<br><img src="docs/screenshots/schedule.jpg" width="420" alt="Add schedule dialog"> | **Settings**, with default behavior for all lights<br><img src="docs/screenshots/settings.jpg" width="420" alt="Settings page"> |
 
 The tray menu opens with one click on the tray icon:
 
