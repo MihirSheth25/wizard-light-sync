@@ -751,7 +751,7 @@ def main():
             pass
     if not host.ctl.settings["bulbs"]:
         host.ctl.discover()
-    if autostart or host.ctl.settings["start_sync_on_launch"]:
+    if host.ctl.settings["start_sync_on_launch"]:      # off unless you switch it on in Settings
         threading.Timer(1.5, host.ctl.start_sync).start()
     if autostart:
         host.page_visible(False)

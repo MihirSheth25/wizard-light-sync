@@ -420,7 +420,7 @@ function signature(p) {
 
 function renderPage(animate) {
   updaters = []; stageCanvases.clear();
-  const c = $("#content"); c.innerHTML = "";
+  const c = $("#content"), keep = animate ? 0 : c.scrollTop; c.innerHTML = "";
   $("#title").textContent = PAGES.find(p => p && p[0] === page)[1];
   ({ lights: pageLights, rooms: pageRooms, scenes: pageScenes, screen: pageScreen, music: pageMusic,
      schedules: pageSchedules, settings: pageSettings })[page](c);
@@ -428,6 +428,7 @@ function renderPage(animate) {
   if (animate) { c.classList.remove("fade"); void c.offsetWidth; c.classList.add("fade"); }
   updaters.forEach(f => f());
   drawStages();
+  c.scrollTop = keep;
 }
 const onUpdate = f => updaters.push(f);
 
@@ -1218,9 +1219,13 @@ function drawerSignature() {
     drawerTab === "Schedules" ? JSON.stringify(S.schedules.filter(x => x.target === drawerKey)) : ""].join("#");
 }
 
+let drawerView = "";
 function renderDrawer() {
   drawerUpdaters = []; drawerBuilding = true;
-  const d = $("#drawer"); d.innerHTML = "";
+  const d = $("#drawer"), oldBody = d.querySelector(".d-body");
+  const keep = oldBody && drawerView === drawerKey + "#" + drawerTab ? oldBody.scrollTop : 0;
+  drawerView = drawerKey + "#" + drawerTab;
+  d.innerHTML = "";
   const key = drawerKey, isRoom = key.startsWith("room:");
   const ip = isRoom ? null : key.slice(6);
   const head = h("div", { class: "d-head" });
@@ -1245,6 +1250,7 @@ function renderDrawer() {
   drawerBuilding = false;
   drawerSig = drawerSignature();
   drawerUpdaters.forEach(f => f());
+  body.scrollTop = keep;
 }
 
 function drawerControl(body, key) {
