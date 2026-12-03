@@ -105,10 +105,10 @@ python tools\collect_licenses.py
 Then build the installer, with the version number you are releasing:
 
 ```powershell
-& "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=1.1.0 installer\wizard.nsi
+& "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=1.2.0 installer\wizard.nsi
 ```
 
-`WiZard-Setup-1.1.0.exe` appears in the project folder. It closes a running WiZard the normal way before it replaces the app, using `WiZard.exe --quit`.
+`WiZard-Setup-1.2.0.exe` appears in the project folder. It closes a running WiZard the normal way before it replaces the app, using `WiZard.exe --quit`.
 
 ## Using it
 

@@ -1,10 +1,10 @@
-; WiZard installer. Build with NSIS 3:  makensis /DVERSION=1.1.0 installer\wizard.nsi
+; WiZard installer. Build with NSIS 3:  makensis /DVERSION=1.2.0 installer\wizard.nsi
 ; Expects the built app in dist\WiZard.exe and the license files in release\ (see README, Build a standalone .exe).
 ; Installs for the current user only, so Windows does not ask for administrator rights.
 
 Unicode true
 !ifndef VERSION
-  !define VERSION "1.1.0"
+  !define VERSION "1.2.0"
 !endif
 !define APP "WiZard"
 !define PUBLISHER "Mihir Sheth"
