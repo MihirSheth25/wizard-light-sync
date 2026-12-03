@@ -481,6 +481,30 @@ class Controller:
         self.changed()
         return room["id"]
 
+    def set_room_lights(self, rid, key, value):
+        """Applies one light setting (display, screen area, custom area, brightness limit, sync) to every light in a room."""
+        room = self.room(rid)
+        if not room or key not in ("display", "zone", "area", "brightness_scale", "enabled"):
+            return False
+        done = [self.set_light(ip, key, value) for ip in list(room["lights"])]
+        return any(done)
+
+    SPREAD = {1: ["Full screen"], 2: ["Left half", "Right half"], 3: ["Left half", "Center", "Right half"],
+              4: ["Top left", "Top right", "Bottom left", "Bottom right"],
+              5: ["Top left", "Top right", "Center", "Bottom left", "Bottom right"]}
+
+    def spread_room(self, rid):
+        """Gives each light in a room its own part of the screen, in the room's order. Six or more lights reuse
+        the parts in turn."""
+        room = self.room(rid)
+        if not room or not room["lights"]:
+            return False
+        ips = list(room["lights"])
+        parts = self.SPREAD.get(len(ips), self.SPREAD[5])
+        for i, ip in enumerate(ips):
+            self.set_light(ip, "zone", parts[i % len(parts)])
+        return True
+
     def rename_room(self, rid, name):
         with self.lock:
             room = self.room(rid)

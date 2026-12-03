@@ -192,6 +192,12 @@ class Api:
     def delete_preset(self, name):
         return self._ctl.delete_preset(name)
 
+    def set_room_lights(self, rid, key, value):
+        return self._ctl.set_room_lights(rid, key, value)
+
+    def spread_room(self, rid):
+        return self._ctl.spread_room(rid)
+
     def rename_preset(self, old, new):
         return self._ctl.rename_preset(old, new)
 

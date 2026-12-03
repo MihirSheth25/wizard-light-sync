@@ -251,9 +251,22 @@ function setZone(ip, v) {
 
 function areaModal(ip) {
   const l = lightByIp(ip); if (!l) return;
-  const idx = l.display && MONITORS.some(m => m.index === l.display) ? l.display : mainDisplay().index;
+  areaEditor({ name: l.name, display: l.display, area: l.area,
+    save: async area => { await api.set_light(ip, "area", area); await api.set_light(ip, "zone", "Custom area"); toast(`${l.name} now follows its custom area.`); } });
+}
+
+function roomAreaModal(rid) {
+  const r = roomById(rid); if (!r) return;
+  const ls = r.lights.map(lightByIp).filter(Boolean);
+  const all = f => ls.length && ls.every(l => JSON.stringify(f(l)) === JSON.stringify(f(ls[0]))) ? f(ls[0]) : null;
+  areaEditor({ name: r.name, display: all(l => l.display || 0), area: all(l => l.area),
+    save: async area => { await api.set_room_lights(rid, "area", area); await api.set_room_lights(rid, "zone", "Custom area"); toast(`The lights in ${r.name} now follow one custom area.`); } });
+}
+
+function areaEditor({ name, display, area: initial, save }) {
+  const idx = display && MONITORS.some(m => m.index === display) ? display : mainDisplay().index;
   const disp = MONITORS.find(m => m.index === idx) || mainDisplay();
-  let area = l.area ? [...l.area] : null, start = null;
+  let area = initial ? [...initial] : null, start = null;
   const img = h("img", { class: "area-img", alt: `Picture of ${disp.name}`, draggable: "false" });
   const box = h("div", { class: "area-box" });
   const wrap = h("div", { class: "area-wrap" }, img, box);
@@ -276,12 +289,11 @@ function areaModal(ip) {
   };
   useBtn.onclick = async () => {
     if (useBtn.disabled) return;
-    await api.set_light(ip, "area", area.map(v => Math.round(v * 10000) / 10000));
-    await api.set_light(ip, "zone", "Custom area");
-    closeModal(); toast(`${l.name} now follows its custom area.`);
+    await save(area.map(v => Math.round(v * 10000) / 10000));
+    closeModal();
   };
   draw();
-  showModal(h("div", { class: "modal wide" }, h("h2", { text: `Custom area for ${l.name}` }),
+  showModal(h("div", { class: "modal wide" }, h("h2", { text: `Custom area for ${name}` }),
     h("div", { class: "stack" }, wrap, status),
     h("div", { class: "modal-foot" },
       h("button", { class: "btn ghost", text: "Retake picture", style: { marginRight: "auto" }, onclick: take }),
@@ -1107,7 +1119,7 @@ function drawerSignature() {
   const room = drawerKey.startsWith("room:") ? roomById(drawerKey.slice(5)) : null;
   const light = drawerKey.startsWith("light:") ? lightByIp(drawerKey.slice(6)) : null;
   return [drawerKey, drawerTab, ctlMode, room && room.lights.join(","), room && room.name, light && [light.name, light.room, light.zone].join("|"),
-    S.rooms.map(r => r.id + r.name).join(), S.lights.map(l => l.ip + l.name + l.room).join(),
+    S.rooms.map(r => r.id + r.name).join(), S.lights.map(l => l.ip + l.name + l.room + l.zone).join(),
     drawerTab === "Schedules" ? JSON.stringify(S.schedules.filter(x => x.target === drawerKey)) : ""].join("#");
 }
 
@@ -1130,10 +1142,10 @@ function renderDrawer() {
     drawerUpdaters.push(() => { const cur = lightByIp(ip); if (cur) { paintBulb(o, cur); sub.textContent = lookText(cur); } });
   }
   head.append(h("button", { class: "icon-btn", title: "Close", onclick: closeDrawer }, icon("close", 18)));
-  const tabs = ["Control", "Scenes", "Schedules", isRoom ? "Lights" : "Settings"];
+  const tabs = isRoom ? ["Control", "Scenes", "Schedules", "Lights", "Settings"] : ["Control", "Scenes", "Schedules", "Settings"];
   const tabBar = h("div", { class: "d-tabs", role: "tablist" }, tabs.map(t => h("button", { class: t === drawerTab ? "on" : null, text: t, onclick: () => { drawerTab = t; renderDrawer(); } })));
   const body = h("div", { class: "d-body" });
-  ({ Control: drawerControl, Scenes: drawerScenes, Schedules: drawerSchedules, Settings: drawerLightSettings, Lights: drawerRoomLights })[drawerTab](body, key);
+  ({ Control: drawerControl, Scenes: drawerScenes, Schedules: drawerSchedules, Settings: isRoom ? drawerRoomSettings : drawerLightSettings, Lights: drawerRoomLights })[drawerTab](body, key);
   d.append(head, tabBar, body);
   drawerBuilding = false;
   drawerSig = drawerSignature();
@@ -1254,8 +1266,49 @@ function drawerRoomLights(body, key) {
     return h("label", { class: "check" }, cb, orb(l, "orb sm"), h("span", { text: l.name }), h("span", { class: "spacer" }), other ? h("span", { class: "faint", text: `In ${other}` }) : null);
   }));
   body.append(card("Lights in this room", "A light can be in one room. Checking a light here moves it from its other room.", list));
-  body.append(h("div", { class: "row", style: { marginTop: "14px" } }, h("button", { class: "btn", text: "Rename room", onclick: () => drawerRename && drawerRename() }),
+}
+
+const SPREAD = { 1: ["Full screen"], 2: ["Left half", "Right half"], 3: ["Left half", "Center", "Right half"],
+  4: ["Top left", "Top right", "Bottom left", "Bottom right"], 5: ["Top left", "Top right", "Center", "Bottom left", "Bottom right"] };
+
+function drawerRoomSettings(body, key) {
+  const rid = key.slice(5);
+  const members = () => (roomById(rid)?.lights || []).map(lightByIp).filter(Boolean);
+  // a value all the room's lights share, or undefined when they differ
+  const same = f => { const v = members().map(f); return v.length && v.every(x => JSON.stringify(x) === JSON.stringify(v[0])) ? v[0] : undefined; };
+  const row = (label, control) => h("div", { class: "field two", style: { gridTemplateColumns: "130px 1fr" } }, h("label", { text: label }), control);
+  const thisRoom = card("This room", null, h("div", { class: "row" },
+    h("button", { class: "btn", text: "Rename room", onclick: () => drawerRename && drawerRename() }),
     confirmBtn("Delete room", () => { closeDrawer(); api.delete_room(rid); })));
+  const n = members().length;
+  if (!n) { body.append(h("div", { class: "stack" }, card("Sync", "Add lights to this room on the Lights tab, then set them up together here."), thisRoom)); return; }
+
+  const scaleVal = h("span", { class: "value" });
+  const scaleSend = throttle(v => api.set_room_lights(rid, "brightness_scale", v), 80);
+  const avgScale = () => { const v = members().map(l => l.scale); return Math.round(v.reduce((a, b) => a + b, 0) / v.length); };
+  const scale = slider({ min: 10, max: 100, label: "Brightness limit for the room", get: () => same(l => l.scale) ?? avgScale(),
+    onInput: v => { scaleVal.textContent = v + "%"; scaleSend(v); }, onChange: v => api.set_room_lights(rid, "brightness_scale", v) });
+  const syncNote = h("div", { class: "muted", style: { fontSize: "12px" } });
+  drawerUpdaters.push(() => {
+    const s = same(l => l.scale); scaleVal.textContent = s === undefined ? "Mixed" : s + "%";
+    const on = members().filter(l => l.enabled).length;
+    syncNote.textContent = on === members().length ? "" : `${on} of ${members().length} lights are in sync now. Switching this sets them all.`;
+  });
+  const parts = SPREAD[n] || SPREAD[5];
+  const spreadText = n === 1 ? "With one light, it follows the full screen." : `Gives each of the ${n} lights its own part of the screen, in the room's order: ${parts.slice(0, Math.min(n, parts.length)).join(", ")}${n > parts.length ? ", and so on" : ""}.`;
+
+  body.append(h("div", { class: "stack" },
+    card("Sync", `How the ${n === 1 ? "light" : n + " lights"} in this room behave during screen and music sync. A change here applies to every light in the room.`, h("div", { class: "fields" },
+      row("Display", select(() => displayChoices(null), () => same(l => l.display || 0) ?? "Mixed", v => api.set_room_lights(rid, "display", +v))),
+      row("Screen area", select(STATIC.zones, () => same(l => l.zone) ?? "Mixed", v => v === "Custom area" ? roomAreaModal(rid) : api.set_room_lights(rid, "zone", v))),
+      same(l => l.zone) === "Custom area" ? row("", h("div", {}, h("button", { class: "btn", text: "Redraw custom area", onclick: () => roomAreaModal(rid) }))) : null,
+      h("div", { class: "field", style: { gridTemplateColumns: "130px 1fr 50px" } }, h("label", { text: "Brightness limit" }), scale, scaleVal),
+      h("div", { class: "field two", style: { gridTemplateColumns: "1fr auto" } }, h("label", { text: "Include in screen and music sync" }),
+        toggle(() => members().every(l => l.enabled), v => api.set_room_lights(rid, "enabled", v), "Include this room in sync")),
+      syncNote)),
+    card("Spread across the screen", spreadText, h("div", { class: "row" },
+      h("button", { class: "btn", text: "Spread the lights", disabled: n < 2 ? "" : null, onclick: async () => { await api.spread_room(rid); toast(`Spread ${n} lights across the screen.`); } }))),
+    thisRoom));
 }
 
 // ------------------------------------------------------------------ start
