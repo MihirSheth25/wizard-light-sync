@@ -192,6 +192,12 @@ class Api:
     def delete_preset(self, name):
         return self._ctl.delete_preset(name)
 
+    def set_behavior(self, level, target, moment, action):
+        return self._ctl.set_behavior(level, target, moment, action)
+
+    def use_current_look(self, level, target, moment):
+        return self._ctl.use_current_look(level, target, moment)
+
     def set_room_lights(self, rid, key, value):
         return self._ctl.set_room_lights(rid, key, value)
 

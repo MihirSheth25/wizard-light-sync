@@ -52,7 +52,10 @@ DEFAULTS = {
     "sample_step": 8,
     "start_sync_on_launch": False,
     "launch_at_login": False,
-    "restore_on_stop": True,
+    "restore_on_stop": True,     # older setting; now read only once, to set the first "When sync stops" choice
+    # what lights do when sync stops, when WiZard exits and when switched on; rooms and lights can override
+    "behavior": {"stop": {"kind": "restore"}, "exit": {"kind": "scene", "scene": 6, "dim": 100},
+                 "on": {"kind": "last"}},
     "close_to_tray": True,
     "sidebar_open": True,
     "sync_source": "Screen",          # what Start sync follows: Screen or Music
@@ -133,7 +136,12 @@ def load_settings():
             if k in data:
                 data[k] = v
     except (OSError, ValueError):
-        pass
+        saved = {}
+    if "behavior" not in saved and saved.get("restore_on_stop") is False:
+        data["behavior"]["stop"] = {"kind": "keep"}      # keep what the old switch said
+    for moment in ("stop", "exit", "on"):
+        data["behavior"][moment] = valid_behavior(moment, data["behavior"].get(moment)) \
+            or copy.deepcopy(DEFAULTS["behavior"][moment])
     base = {k: DEFAULTS[k] for k in SCREEN_KEYS}
     if not data["screen_presets"]:      # first run with presets: keep today's settings as Default
         data["screen_presets"] = {"Default": {k: data[k] for k in SCREEN_KEYS}}
@@ -433,6 +441,52 @@ def on_cmd(dim):
 
 OFF_CMD = ({"state": False}, (None, 0, "Off"))
 
+# ---- default behavior: what a light does when sync stops, when WiZard exits and when switched on
+BEHAVIOR_KINDS = {"stop": ("restore", "scene", "white", "color", "keep", "off"),
+                  "exit": ("same", "restore", "scene", "white", "color", "keep", "off"),
+                  "on": ("last", "scene", "white", "color")}
+
+
+def valid_behavior(moment, a):
+    """A clean copy of a behavior choice, or None if it is not a valid one for that moment."""
+    if not isinstance(a, dict) or a.get("kind") not in BEHAVIOR_KINDS.get(moment, ()):
+        return None
+    kind = a["kind"]
+    out = {"kind": kind}
+    try:
+        if kind in ("scene", "white", "color"):
+            out["dim"] = int(max(10, min(100, int(a.get("dim", 100)))))
+        if kind == "scene":
+            out["scene"] = int(a.get("scene", 6)) if int(a.get("scene", 6)) in SCENES else 6
+        elif kind == "white":
+            out["kelvin"] = int(max(MIN_KELVIN, min(MAX_KELVIN, int(a.get("kelvin", 2700)))))
+        elif kind == "color":
+            rgb = a.get("rgb") or [255, 140, 60]
+            out["rgb"] = [int(max(0, min(255, int(v)))) for v in rgb[:3]]
+    except (TypeError, ValueError):
+        return None
+    return out
+
+
+def behavior_cmd(a, saved_state, speed):
+    """(params, look) to send for a behavior choice, or None when the light should be left alone.
+    saved_state is the light's state from before sync, used by "Back to how it was"."""
+    kind = a["kind"]
+    if kind == "restore":
+        params = restore_params(saved_state)
+        return (params, state_to_display(saved_state)) if params else None
+    if kind == "off":
+        return OFF_CMD
+    if kind == "last":
+        return {"state": True}, None          # the bulb comes back on with its own last look
+    if kind == "scene":
+        return scene_cmd(a["scene"], a["dim"], speed)
+    if kind == "white":
+        return white_cmd(a["kelvin"], a["dim"])
+    if kind == "color":
+        return color_cmd(a["rgb"], a["dim"])
+    return None                               # "keep": leave it as it is
+
 
 # ======================================================================= engines
 
@@ -453,6 +507,8 @@ class BulbEngine(threading.Thread):
         self.error = None
         self.actual_fps = 0.0
         self.saved_states = {}
+        self.paused = set()      # lights switched off from the app while syncing; they rejoin when switched on
+        self.finish = None       # (ip, saved state) -> params to send when sync stops; set by the controller
         self._sock = None
 
     def stop(self):
@@ -466,7 +522,7 @@ class BulbEngine(threading.Thread):
             self.saved_states[ip] = bulb_get_state(self._sock, ip)
 
     def held(self, ip):
-        return self.hold_until.get(ip, 0) > time.time()
+        return ip in self.paused or self.hold_until.get(ip, 0) > time.time()
 
     def send_color(self, ip, rgb, dim, last_sent, threshold):
         """Send a color if it changed enough since the last one. Returns True if sent."""
@@ -489,9 +545,9 @@ class BulbEngine(threading.Thread):
             self.error = f"{type(exc).__name__}: {exc}"
         finally:
             s = self.get_settings()
-            if s.get("restore_on_stop", True):
+            if self.finish or s.get("restore_on_stop", True):
                 for ip, state in self.saved_states.items():
-                    params = restore_params(state)
+                    params = self.finish(ip, state) if self.finish else restore_params(state)
                     if params:
                         for _ in range(3):
                             bulb_send(self._sock, ip, params)

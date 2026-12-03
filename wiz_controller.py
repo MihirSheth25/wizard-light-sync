@@ -55,6 +55,7 @@ class Controller:
         self.fade_label = ""
         self.sleep_timers = {}            # target key -> time its lights go off
         self.display = {}                 # ip -> (rgb or None, dim, words) when nothing is syncing
+        self.last_look = {}               # ip -> its look when last switched off, shown when it comes back on
         self.current_scene = None         # (scene id, target key) while a scene plays from the app
         self.status = ""
         self.side_display = None          # "left", "right", "top" or "bottom" when Windows shows a second display
@@ -111,7 +112,7 @@ class Controller:
 
     def set_setting(self, key, value):
         if key not in W.DEFAULTS or key in ("bulbs", "rooms", "schedules", "screen_presets",
-                                            "music_profiles", "music_user_defaults"):
+                                            "music_profiles", "music_user_defaults", "behavior"):
             return False
         with self.lock:
             if key == "music_mode":
@@ -184,12 +185,22 @@ class Controller:
     # ------------------------------------------------------------ what the window shows
     def look(self, ip):
         """(rgb or None, dimming, words) for a light right now."""
-        if self.syncing() and self.settings["bulbs"].get(ip, {}).get("enabled", True):
+        if self.in_sync(ip):
             col = self.engine.current.get(ip)
             if col and col[3]:
                 return tuple(col[:3]), col[3], "Syncing"
             return None, 0, "Syncing"
         return self.display.get(ip, (None, 0, ""))
+
+    def in_sync(self, ip):
+        """Is sync driving this light right now (syncing, included in sync, not switched off from the app)?"""
+        return (self.syncing() and self.settings["bulbs"].get(ip, {}).get("enabled", True)
+                and ip not in self.engine.paused)
+
+    def is_on(self, ip):
+        if self.in_sync(ip):
+            return True
+        return self.display.get(ip, (None, 0, ""))[0] is not None
 
     def live_colors(self):
         out = {}
@@ -208,6 +219,7 @@ class Controller:
             lights.append({"ip": ip, "name": b.get("name", ip), "zone": b.get("zone", "Full screen"),
                            "enabled": b.get("enabled", True), "scale": b.get("brightness_scale", 100),
                            "display": b.get("display", 0), "area": b.get("area"),
+                           "on": self.is_on(ip), "behavior": b.get("behavior", {}),
                            "room": room["id"] if room else None,
                            "rgb": list(rgb) if rgb else None, "dim": dim, "words": words or "",
                            "side": W_side(b.get("zone", "Full screen"), len(lights), b.get("area"))})
@@ -303,15 +315,105 @@ class Controller:
         threading.Thread(target=work, daemon=True).start()
 
     def power(self, key, on):
+        """
+        The on and off switches. While syncing, a light in sync is paused (off) and rejoins sync when switched
+        back on, and sync carries on for the rest. Otherwise switching on follows the light's
+        "When switched on" choice, by default its own last look.
+        """
         ips, name = self.ips_for(key), self.key_name(key)
-        if not on:
-            self.command(ips, W.OFF_CMD, f"{name}: off")
-            return
-        s = self.settings
-        dim = s["control_brightness"]
-        mode = self._last_mode
-        cmd = W.white_cmd(s["control_kelvin"], dim) if mode == "white" else W.color_cmd(s["control_color"], dim)
-        self.command(ips, cmd, f"{name}: on")
+        eng = self.engine if self.syncing() else None
+        sends, poll = [], []
+        for ip in ips:
+            synced = eng is not None and self.settings["bulbs"].get(ip, {}).get("enabled", True)
+            if not on:
+                if synced:
+                    eng.paused.add(ip)
+                    eng.current.pop(ip, None)
+                else:
+                    self.last_look[ip] = self.display.get(ip)
+                sends.append((ip, W.OFF_CMD))
+            elif synced:
+                eng.paused.discard(ip)                 # the engine sends its color on the next frame
+            else:
+                cmd = W.behavior_cmd(self.behavior(ip, "on"), None, self.settings["scene_speed"])
+                params, look = cmd
+                if look is None:                       # its own last look: show what it had, then ask the bulb
+                    look = self.last_look.get(ip) or ((255, 200, 140), 100, "On")
+                    poll.append(ip)
+                sends.append((ip, (params, look)))
+        if sends:
+            self.current_scene = None
+            for ip, (params, look) in sends:
+                self.display[ip] = look
+                W.bulb_send(self.cmd_sock, ip, params)
+        if poll:
+            threading.Timer(0.6, self.poll_states, args=(poll,)).start()
+        self.status = f"{name}: {'on' if on else 'off'}"
+        self.changed()
+
+    # ------------------------------------------------------------ default behavior
+    def behavior(self, ip, moment):
+        """The choice that applies to a light: its own, else its room's, else the app's.
+        "Same as when sync stops" at exit resolves to the stop choice."""
+        b = self.settings["bulbs"].get(ip, {})
+        room = self.room_of(ip)
+        a = (b.get("behavior", {}).get(moment) or (room or {}).get("behavior", {}).get(moment)
+             or self.settings["behavior"][moment])
+        if a.get("kind") == "same":
+            return self.behavior(ip, "stop")
+        return a
+
+    def set_behavior(self, level, target, moment, action):
+        """level is app, room or light. For a room or light, action None means: use the level above."""
+        if moment not in W.BEHAVIOR_KINDS:
+            return False
+        clean = W.valid_behavior(moment, action) if action is not None else None
+        if action is not None and clean is None:
+            return False
+        with self.lock:
+            if level == "app":
+                if clean is None:
+                    return False
+                self.settings["behavior"][moment] = clean
+            else:
+                owner = self.room(target) if level == "room" else self.settings["bulbs"].get(target)
+                if owner is None:
+                    return False
+                own = owner.setdefault("behavior", {})
+                if clean is None:
+                    own.pop(moment, None)
+                else:
+                    own[moment] = clean
+        self.save_soon()
+        self.changed()
+        return True
+
+    def use_current_look(self, level, target, moment):
+        """Makes a light's or room's look right now its choice for a moment."""
+        ips = [target] if level == "light" else list((self.room(target) or {}).get("lights", []))
+        if not ips:
+            return {"ok": False, "message": "There is no light to take the look from."}
+        ip = ips[0]
+        rgb, dim, words = self.look(ip)
+        if rgb is None or words in ("Syncing", "Not answering"):
+            return {"ok": False, "message": "Set the light to a scene, white or color first, then try again."}
+        dim = int(dim or 100)
+        if words in W.SCENE_IDS:
+            action = {"kind": "scene", "scene": W.SCENE_IDS[words], "dim": dim}
+        elif words.startswith("White "):
+            action = {"kind": "white", "kelvin": int("".join(ch for ch in words if ch.isdigit()) or 2700), "dim": dim}
+        else:
+            action = {"kind": "color", "rgb": list(rgb), "dim": dim}
+        self.set_behavior(level, target, moment, action)
+        return {"ok": True}
+
+    def _finish_light(self, ip, saved_state):
+        """Called by a sync engine as it stops, for each light it drove."""
+        eng = self.engine
+        if eng is not None and ip in eng.paused:
+            return None                                # switched off during sync: it stays off
+        cmd = W.behavior_cmd(self.behavior(ip, "stop"), saved_state, self.settings["scene_speed"])
+        return cmd[0] if cmd else None
 
     def set_color(self, key, rgb, final=True):
         with self.lock:
@@ -641,6 +743,7 @@ class Controller:
         self.current_scene = None
         cls = W.MusicEngine if self.settings["sync_source"] == "Music" else W.ScreenEngine
         self.engine = cls(self.get_settings)
+        self.engine.finish = self._finish_light
         self.engine.start()
         threading.Thread(target=self._watch_engine, args=(self.engine,), daemon=True).start()
         self.status = f"{self.settings['sync_source']} sync on"
@@ -660,6 +763,8 @@ class Controller:
         cls = W.MusicEngine if self.settings["sync_source"] == "Music" else W.ScreenEngine
         self.engine = cls(self.get_settings)
         self.engine.saved_states = saved
+        self.engine.paused = set(old.paused)
+        self.engine.finish = self._finish_light
         self.engine.start()
         threading.Thread(target=self._watch_engine, args=(self.engine,), daemon=True).start()
         self.status = f"{self.settings['sync_source']} sync on"
@@ -931,7 +1036,7 @@ class Controller:
 
     # ------------------------------------------------------------ exit
     def shutdown(self):
-        """Stop everything, leave every light on Cozy at full brightness, save."""
+        """Stop everything, set each light to its "When WiZard exits" choice, save."""
         if self.quitting:
             return
         self.quitting = True
@@ -939,11 +1044,20 @@ class Controller:
         self._wake_live.set()
         if self.fade_job and self.fade_job.is_alive():
             self.fade_job.cancel()
-        if self.syncing():
+        eng = self.engine if self.syncing() else None
+        saved = dict(eng.saved_states) if eng else {}
+        paused = set(eng.paused) if eng else set()
+        if eng:
             self.stop_sync(restore=False)
-        params, _ = W.scene_cmd(W.SCENE_IDS["Cozy"], 100, self.settings["scene_speed"])
+        sends = []
+        for ip in self.settings["bulbs"]:
+            if ip in paused:
+                continue                               # switched off during sync: it stays off
+            cmd = W.behavior_cmd(self.behavior(ip, "exit"), saved.get(ip), self.settings["scene_speed"])
+            if cmd:
+                sends.append((ip, cmd[0]))
         for _ in range(2):          # UDP can drop a packet, so send it twice
-            for ip in self.settings["bulbs"]:
+            for ip, params in sends:
                 W.bulb_send(self.cmd_sock, ip, params)
             time.sleep(0.05)
         if self._save_timer:

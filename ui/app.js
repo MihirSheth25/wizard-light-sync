@@ -128,7 +128,7 @@ const lightByIp = ip => S.lights.find(l => l.ip === ip);
 const roomById = id => S.rooms.find(r => r.id === id);
 const keyIps = key => key === "all" ? S.lights.map(l => l.ip) : key.startsWith("light:") ? [key.slice(6)] : (roomById(key.slice(5))?.lights || []);
 const keyName = key => key === "all" ? "All lights" : key.startsWith("light:") ? (lightByIp(key.slice(6))?.name || "Light") : (roomById(key.slice(5))?.name || "Room");
-const isOn = l => !!l.rgb;
+const isOn = l => l.on ?? !!l.rgb;
 function lookText(l) {
   if (!l.rgb) return l.words === "Not answering" ? "Not answering" : "Off";
   const w = l.words === "Color" ? hueName(l.rgb) : (l.words || "On");
@@ -245,6 +245,100 @@ function go(p) {
 
 // ---- displays: the Screen sync page picks one, and each light can follow another
 const mainDisplay = () => MONITORS.find(m => m.index === S.settings.monitor) || MONITORS[0] || { name: "Display 1", index: 1 };
+// ---- default behavior: when sync stops, when WiZard exits, when switched on
+const MOMENTS = [["stop", "When sync stops"], ["exit", "When WiZard exits"], ["on", "When switched on"]];
+const KINDS = { stop: ["restore", "scene", "white", "color", "keep", "off"], exit: ["same", "restore", "scene", "white", "color", "keep", "off"],
+  on: ["last", "scene", "white", "color"] };
+const KIND_LABEL = { restore: "Back to how it was", scene: "A scene", white: "A white", color: "A color", keep: "Keep the last sync color",
+  off: "Turn off", same: "Same as when sync stops", last: "Its last look" };
+const sceneName = id => (STATIC.scenes.find(x => x.id === id) || {}).name || `Scene ${id}`;
+function describeAction(a) {
+  if (!a) return "";
+  switch (a.kind) {
+    case "scene": return `${sceneName(a.scene)}, ${a.dim}%`;
+    case "white": return `White ${a.kelvin}K, ${a.dim}%`;
+    case "color": return `${hueName(a.rgb)}, ${a.dim}%`;
+    default: return KIND_LABEL[a.kind] || "";
+  }
+}
+function ownBehavior(level, target) {
+  if (level === "app") return S.settings.behavior || {};
+  if (level === "room") return roomById(target)?.behavior || {};
+  return lightByIp(target)?.behavior || {};
+}
+function inheritedBehavior(level, target, m) {
+  if (level === "light") {
+    const room = roomById(lightByIp(target)?.room);
+    if (room && room.behavior && room.behavior[m]) return { from: "Same as room", action: room.behavior[m] };
+  }
+  return { from: "Same as app default", action: S.settings.behavior[m] };
+}
+const behaviorKinds = (level, target) => MOMENTS.map(([m]) => (ownBehavior(level, target)[m] || {}).kind || "-").join(",");
+
+function behaviorCard(level, target) {
+  const sub = level === "app" ? "What lights do at these moments. A room or a light can choose differently in its own Settings tab."
+    : level === "room" ? "Choices for the lights in this room. A light can still choose differently in its own Settings tab."
+    : "Choices for this light.";
+  return card("Default behavior", sub, h("div", { class: "fields" }, MOMENTS.map(([m, label]) => behaviorRow(level, target, m, label))),
+    h("div", { class: "muted", style: { fontSize: "12px", marginTop: "10px" }, text: "While syncing, switching a light off pauses just that light, and switching it on again brings it back into sync." }));
+}
+
+function behaviorRow(level, target, m, label) {
+  const own = () => ownBehavior(level, target)[m];
+  const options = () => {
+    const list = [];
+    if (level !== "app") {
+      const inh = inheritedBehavior(level, target, m);
+      list.push({ value: "__inherit__", label: `${inh.from} (${describeAction(inh.action)})`,
+        short: `${inh.from === "Same as room" ? "Room" : "App default"}: ${describeAction(inh.action)}` }, { sep: true });
+    }
+    for (const k of KINDS[m]) list.push({ value: k, label: KIND_LABEL[k] });
+    if (level !== "app") list.push({ sep: true }, { value: "__current__", label: "Use current look" });
+    return list;
+  };
+  const choose = async v => {
+    if (v === "__inherit__") return api.set_behavior(level, target, m, null);
+    if (v === "__current__") { const r = await api.use_current_look(level, target, m); if (r && !r.ok) toast(r.message); return; }
+    const prev = own() || {};
+    const base = { scene: { scene: 6, dim: 100 }, white: { kelvin: 2700, dim: 100 }, color: { rgb: [255, 140, 60], dim: 100 } }[v] || {};
+    const keepDim = base.dim && prev.dim ? { dim: prev.dim } : {};      // switching between scene, white and color keeps the brightness
+    api.set_behavior(level, target, m, { ...base, ...keepDim, ...(prev.kind === v ? prev : {}), kind: v });
+  };
+  const pick = select(options, () => own() ? own().kind : "__inherit__", choose);
+  const a = own();
+  return h("div", { class: "behavior-row" },
+    h("div", { class: "field two", style: { gridTemplateColumns: "150px minmax(0, 1fr)" } }, h("label", { text: label }), pick),
+    a && ["scene", "white", "color"].includes(a.kind) ? behaviorDetail(level, target, m, own) : null);
+}
+
+function behaviorDetail(level, target, m, own) {
+  const send = patch => api.set_behavior(level, target, m, { ...own(), ...patch });
+  const dimVal = h("span", { class: "value" });
+  const dim = slider({ min: 10, max: 100, label: "Brightness", get: () => own()?.dim, onInput: v => { dimVal.textContent = v + "%"; }, onChange: v => send({ dim: v }) });
+  reg(() => { dimVal.textContent = (own()?.dim ?? 100) + "%"; });
+  const line = (label, control, value) => h("div", { class: "field", style: { gridTemplateColumns: "90px minmax(0, 1fr) 50px" } }, h("label", { class: "muted", text: label }), control, value || h("span"));
+  const kind = own().kind;
+  let first;
+  if (kind === "scene") {
+    first = line("Scene", select(STATIC.scenes.map(x => ({ value: x.id, label: x.name })), () => own()?.scene, v => send({ scene: +v })));
+  } else if (kind === "white") {
+    const kVal = h("span", { class: "value" });
+    const k = slider({ min: STATIC.kelvin[0], max: STATIC.kelvin[1], step: 100, kelvin: true, label: "White",
+      get: () => own()?.kelvin, onInput: v => { kVal.textContent = v + "K"; }, onChange: v => send({ kelvin: v }) });
+    reg(() => { kVal.textContent = (own()?.kelvin ?? 2700) + "K"; });
+    first = line("White", k, kVal);
+  } else {
+    const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("");
+    const custom = h("input", { type: "color", class: "color-input", title: "Pick any color" });
+    custom.addEventListener("change", () => send({ rgb: [1, 3, 5].map(i => parseInt(custom.value.slice(i, i + 2), 16)) }));
+    const swatches = h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+      STATIC.quick_colors.map(c => h("button", { class: "swatch", title: hueName(c), "data-c": c.join(","), style: { background: rgbCss(c) }, onclick: () => send({ rgb: c }) })), custom);
+    reg(() => { const c = own()?.rgb; if (c) { custom.value = hex(c); swatches.querySelectorAll(".swatch").forEach(b => b.classList.toggle("on", b.dataset.c === c.join(","))); } });
+    first = line("Color", swatches);
+  }
+  return h("div", { class: "behavior-detail" }, first, line("Brightness", dim, dimVal));
+}
+
 function setZone(ip, v) {
   if (v === "Custom area") areaModal(ip); else api.set_light(ip, "zone", v);
 }
@@ -318,6 +412,7 @@ function signature(p) {
     case "scenes": return L + "#" + R;
     case "screen": return L + "#" + Object.keys(S.settings.screen_presets).join(",") + "#" + pendingPreset + renamingPreset + "#" + MONITORS.map(m => m.label).join(",");
     case "music": return S.settings.music_mode + "#" + L;
+    case "settings": return behaviorKinds("app", null);
     case "schedules": return JSON.stringify(S.schedules) + L + R;
     default: return "static";
   }
@@ -1088,12 +1183,12 @@ function pageSettings(c) {
   c.append(h("div", { class: "stack", style: { maxWidth: "760px" } },
     card("Startup", null, h("div", { class: "fields" },
       sw("Start syncing when WiZard opens", "start_sync_on_launch"),
-      sw("Open at Windows sign-in, hidden in the tray", "launch_at_login"),
-      sw("Put the lights back the way they were when sync stops", "restore_on_stop"))),
+      sw("Open at Windows sign-in, hidden in the tray", "launch_at_login"))),
+    behaviorCard("app", null),
     card("Closing the window", null, h("div", { class: "fields" },
       sw("Keep running in the tray when I close the window", "close_to_tray",
-        TRAY ? "Schedules and sleep timers keep working. Right-click the tray icon to exit." : "The tray needs the pystray package. Run  python -m pip install pystray  and restart.", !TRAY))),
-    card("Exit", "When WiZard exits, every light switches to the Cozy scene at full brightness.", h("button", { class: "btn", text: "Exit WiZard", onclick: () => api.quit() })),
+        TRAY ? "Schedules and sleep timers keep working. Click the tray icon and choose Exit to quit." : "The tray needs the pystray package. Run  python -m pip install pystray  and restart.", !TRAY))),
+    card("Exit", "When WiZard exits, each light follows its When WiZard exits choice above.", h("button", { class: "btn", text: "Exit WiZard", onclick: () => api.quit() })),
     card("Settings file", `Saved automatically to ${STATIC.settings_file}`, confirmBtn("Reset all settings", () => api.reset("all"))),
     card("About", "WiZard is an unofficial app. It is not affiliated with, endorsed by or sponsored by Signify, WiZ or Philips.")));
 }
@@ -1118,7 +1213,7 @@ function drawerSignature() {
   if (!drawerKey) return "";
   const room = drawerKey.startsWith("room:") ? roomById(drawerKey.slice(5)) : null;
   const light = drawerKey.startsWith("light:") ? lightByIp(drawerKey.slice(6)) : null;
-  return [drawerKey, drawerTab, ctlMode, room && room.lights.join(","), room && room.name, light && [light.name, light.room, light.zone].join("|"),
+  return [drawerKey, drawerTab, ctlMode, room && room.lights.join(","), room && room.name, light && [light.name, light.room, light.zone, behaviorKinds("light", light.ip)].join("|"), room && behaviorKinds("room", room.id),
     S.rooms.map(r => r.id + r.name).join(), S.lights.map(l => l.ip + l.name + l.room + l.zone).join(),
     drawerTab === "Schedules" ? JSON.stringify(S.schedules.filter(x => x.target === drawerKey)) : ""].join("#");
 }
@@ -1251,6 +1346,7 @@ function drawerLightSettings(body, key) {
         h("div", {}, h("button", { class: "btn", text: "Redraw custom area", onclick: () => areaModal(ip) }))) : null,
       h("div", { class: "field", style: { gridTemplateColumns: "130px 1fr 50px" } }, h("label", { text: "Brightness limit" }), scale, scaleVal),
       h("div", { class: "field two", style: { gridTemplateColumns: "1fr auto" } }, h("label", { text: "Include in screen and music sync" }), toggle(() => lightByIp(ip)?.enabled, v => api.set_light(ip, "enabled", v))))),
+    behaviorCard("light", ip),
     card("This light", `IP address ${l.ip}`, h("div", { class: "row" },
       h("button", { class: "btn", text: "Rename", onclick: () => drawerRename && drawerRename() }),
       h("button", { class: "btn", text: "Identify", title: "Flashes the light warm white once", onclick: () => api.identify(ip) }),
@@ -1308,6 +1404,7 @@ function drawerRoomSettings(body, key) {
       syncNote)),
     card("Spread across the screen", spreadText, h("div", { class: "row" },
       h("button", { class: "btn", text: "Spread the lights", disabled: n < 2 ? "" : null, onclick: async () => { await api.spread_room(rid); toast(`Spread ${n} lights across the screen.`); } }))),
+    behaviorCard("room", rid),
     thisRoom));
 }
 

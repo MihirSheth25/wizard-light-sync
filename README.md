@@ -21,13 +21,14 @@ WiZard talks to WiZ bulbs over your home Wi-Fi. Nothing goes through a cloud ser
   The rhythm styles follow the kick drum, track the tempo, and change color early when the music suddenly gets louder, such as at a drop or a chorus. Each style keeps its own settings, and **Set as default** saves your tuning as that style's defaults.
 - **Manual control.** A color wheel, quick colors, whites from 2200K to 6500K, brightness, power and a sleep timer.
 - **Scenes.** All 34 built-in WiZ scenes, from Fireplace and Ocean to Cozy, Diwali and Alarm, with speed and brightness.
-- **Rooms.** Group lights into rooms and control a room as one light.
+- **Rooms.** Group lights into rooms and control a room as one light. A room's Settings tab sets the display, screen area, brightness limit and sync for all its lights at once, and **Spread the lights** gives each light its own part of the screen.
 - **Schedules.** Turn lights on or off, set a white, color or scene, run wake-up and bedtime fades, or start and stop sync on chosen days.
 - **Room preview.** The top of the Lights page shows each light's color on the wall. The monitor shows what is driving the lights: a play symbol for screen sync, an equalizer for music sync, the scene or color otherwise, and a second display where Windows has it: beside, above or below.
 - **Light tools.** Rename a light in place, and use **Identify** to flash it warm white once so you can tell which bulb is which.
 - **Tray menu.** Click the tray icon for a menu in the app's style, or double-click it to open WiZard. Start with Windows, and only one copy runs at a time.
 - **Light on your PC.** The window runs at below-normal priority, switches to Windows efficiency mode and pauses its page while hidden in the tray, and screen sync works out a frame in about 2 ms. See [Performance](#performance).
-- When you exit, every light is set to the Cozy scene at full brightness.
+- **Default behavior.** Choose what lights do when sync stops, when WiZard exits and when switched on: back to how they were, a scene, a white, a color, the last sync color, or off. Set it once for all lights on the Settings page, then override it for a room or a single light. Out of the box, sync stops go back to how the lights were and exiting sets Cozy at full brightness.
+- **Switches that follow sync.** While syncing, switching a light off pauses just that light and switching it on brings it back into sync, without stopping sync for the others.
 
 ## Screenshots
 
@@ -115,7 +116,8 @@ Then build the installer, with the version number you are releasing:
 2. With more than one display, pick the one you watch in the **Display** card at the top of the Screen sync page. Then open a light and pick its screen area under Settings. A light on the left of your desk usually looks best on Left half. Pick **Custom area** to draw the exact part of the screen it follows. A light can also follow a different display from the same place.
 3. Choose **Screen** or **Music** at the top right, then click **Start sync**.
 4. Click a light, or a room on the Rooms page, to open its Control, Scenes, Schedules and Settings tabs.
-5. Closing the window keeps WiZard in the tray, so schedules still run. Click the tray icon and choose **Exit** to quit.
+5. Pick what lights do when sync stops, when WiZard exits and when switched on under **Default behavior** on the Settings page. A room or light can choose differently in its own Settings tab, or use **Use current look** to keep how it looks right now.
+6. Closing the window keeps WiZard in the tray, so schedules still run. Click the tray icon and choose **Exit** to quit.
 
 ### Screen sync presets
 
