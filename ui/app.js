@@ -145,6 +145,7 @@ window.WZ = {
 
 function applyState(st) {
   S = st;
+  if (st.monitors && st.monitors.length) MONITORS = st.monitors;
   renderChrome();
   const sig = signature(page);
   if (sig !== pageSig) renderPage(false); else updaters.forEach(f => f());
@@ -241,14 +242,24 @@ function go(p) {
   $("#content").scrollTop = 0;
 }
 
+// ---- displays: the Screen sync page picks one, and each light can follow another
+const mainDisplay = () => MONITORS.find(m => m.index === S.settings.monitor) || MONITORS[0] || { name: "Display 1", index: 1 };
+function displayChoices(ip, compact) {
+  const own = lightByIp(ip)?.display || 0;
+  const list = [{ value: 0, label: `Same as Screen sync (${mainDisplay().name})`, short: compact ? "Same as page" : "Same as Screen sync" }, { sep: true },
+    ...MONITORS.map(m => ({ value: m.index, label: m.label, short: m.name }))];
+  if (own && !MONITORS.some(m => m.index === own)) list.push({ value: own, label: `Display ${own} (not connected)`, short: `Display ${own} (not connected)` });
+  return list;
+}
+
 function signature(p) {
-  const L = S.lights.map(l => [l.ip, l.name, l.room, l.zone, l.enabled].join("|")).join(";");
+  const L = S.lights.map(l => [l.ip, l.name, l.room, l.zone, l.enabled, l.display].join("|")).join(";");
   const R = S.rooms.map(r => [r.id, r.name, r.lights.join(",")].join("|")).join(";");
   switch (p) {
     case "lights": return L + "#" + R + "#" + S.discovering;
     case "rooms": return L + "#" + R;
     case "scenes": return L + "#" + R;
-    case "screen": return L + "#" + Object.keys(S.settings.screen_presets).join(",") + "#" + pendingPreset + "#" + MONITORS.length;
+    case "screen": return L + "#" + Object.keys(S.settings.screen_presets).join(",") + "#" + pendingPreset + "#" + MONITORS.map(m => m.label).join(",");
     case "music": return S.settings.music_mode + "#" + L;
     case "schedules": return JSON.stringify(S.schedules) + L + R;
     default: return "static";
@@ -324,7 +335,7 @@ function select(options, get, set, width) {
   const btn = h("button", { type: "button" }, h("span", { class: "sel-label" }), icon("down", 16));
   const el = h("div", { class: "select", style: width ? { width: width + "px" } : null }, btn);
   const opts = () => (typeof options === "function" ? options() : options).map(o => typeof o === "object" ? o : { value: o, label: o });
-  const up = () => { const cur = opts().find(o => String(o.value) === String(get())); btn.querySelector(".sel-label").textContent = cur ? cur.label : String(get() ?? ""); };
+  const up = () => { const cur = opts().find(o => String(o.value) === String(get())); btn.querySelector(".sel-label").textContent = cur ? (cur.short || cur.label) : String(get() ?? ""); };
   btn.onclick = e => {
     e.stopPropagation();
     if (openMenu) { closeMenu(); return; }
@@ -767,7 +778,16 @@ function pageScreen(c) {
       del.disabled = S.settings.screen_preset === "Default";
     });
   }
+  const displayNote = h("div", { class: "muted", style: { fontSize: "12px" } });
+  const displayCard = MONITORS.length > 1
+    ? card("Display", "The screen the lights follow. A light can follow a different display in its own settings.",
+        h("div", { class: "fields" },
+          seg(MONITORS.map(m => [m.index, m.name]), () => S.settings.monitor, v => api.set_setting("monitor", +v)), displayNote))
+    : card("Display", "Connect another display to choose which one the lights follow.", displayNote);
+  const noteUp = () => { const m = mainDisplay(); displayNote.textContent = [m.name, m.size, m.main ? "main display" : ""].filter(Boolean).join(", "); };
+  noteUp(); reg(noteUp);
   const left = h("div", { class: "stack" },
+    displayCard,
     card("Presets", "Pick a preset to load its settings. Pick Create new at the end of the list to make your own.", presetRow, status),
     card("Color", "How the app turns your screen into one color for each light.", h("div", { class: "fields" },
       h("div", { class: "field two" }, h("label", { text: "Color mode" }), h("div", {}, seg(STATIC.color_modes, () => S.settings.color_mode, v => api.set_setting("color_mode", v)))),
@@ -786,22 +806,29 @@ function pageScreen(c) {
     card("Dark scenes", "What the lights do when the screen is almost black.", h("div", { class: "fields" },
       h("div", { class: "field two" }, h("label", { text: "When the screen is dark" }), h("div", {}, select(STATIC.dark_scene, () => S.settings.dark_scene, v => api.set_setting("dark_scene", v), 220))),
       settingSlider("dark_threshold", "Counts as dark below", 0, 0.2, 0.01, v => f(v, 2)))),
-    card("Monitor and capture area", "Leave out parts of the screen, such as the taskbar.", h("div", { class: "fields" },
-      h("div", { class: "field two" }, h("label", { text: "Capture" }), h("div", { class: "row" },
-        select(() => MONITORS.map(m => ({ value: m.index, label: m.label })), () => S.settings.monitor, v => api.set_setting("monitor", +v), 280),
-        h("button", { class: "icon-btn", title: "Refresh the list", onclick: async () => { MONITORS = await api.monitors(); renderPage(false); } }, icon("refresh", 16)))),
+    card("Capture area", "Leave out parts of the screen, such as the taskbar.", h("div", { class: "fields" },
       h("div", { class: "field switch" }, h("label", { text: "Ignore black bars on movies" }), h("div", {}, toggle(() => S.settings.ignore_black_bars, v => api.set_setting("ignore_black_bars", v)))),
       settingSlider("crop_top", "Ignore top", 0, 40, 1, v => v + "%"),
       settingSlider("crop_bottom", "Ignore bottom", 0, 40, 1, v => v + "%"),
       settingSlider("crop_left", "Ignore left", 0, 40, 1, v => v + "%"),
       settingSlider("crop_right", "Ignore right", 0, 40, 1, v => v + "%"),
       settingSlider("sample_step", "Pixel sampling", 2, 24, 1, v => `1 in ${v}`))));
-  const zones = h("div", { class: "fields" }, S.lights.map(l => h("div", { class: "row" },
-    orbLive(l.ip), h("div", { class: "tile-body" }, h("div", { class: "tile-name", style: { fontSize: "13px" }, text: l.name })),
-    select(STATIC.zones, () => lightByIp(l.ip)?.zone, v => api.set_light(l.ip, "zone", v), 150),
-    toggle(() => lightByIp(l.ip)?.enabled, v => api.set_light(l.ip, "enabled", v), `Include ${l.name} in sync`))));
+  const multi = MONITORS.length > 1;
+  const zones = h("div", { class: "fields" }, S.lights.map(l => multi
+    ? h("div", { class: "zone-item" },
+        h("div", { class: "row" },
+          orbLive(l.ip), h("div", { class: "tile-body" }, h("div", { class: "tile-name", style: { fontSize: "13px" }, text: l.name })),
+          toggle(() => lightByIp(l.ip)?.enabled, v => api.set_light(l.ip, "enabled", v), `Include ${l.name} in sync`)),
+        h("div", { class: "zone-picks" },
+          select(() => displayChoices(l.ip, true), () => lightByIp(l.ip)?.display || 0, v => api.set_light(l.ip, "display", +v)),
+          select(STATIC.zones, () => lightByIp(l.ip)?.zone, v => api.set_light(l.ip, "zone", v))))
+    : h("div", { class: "row" },
+        orbLive(l.ip), h("div", { class: "tile-body" }, h("div", { class: "tile-name", style: { fontSize: "13px" }, text: l.name })),
+        select(STATIC.zones, () => lightByIp(l.ip)?.zone, v => api.set_light(l.ip, "zone", v), 150),
+        toggle(() => lightByIp(l.ip)?.enabled, v => api.set_light(l.ip, "enabled", v), `Include ${l.name} in sync`))));
   const right = h("div", { class: "stack sticky" }, stage(220),
-    card("Lights and screen areas", "Each light follows its part of the screen. Switch a light off here to leave it out of sync.", S.lights.length ? zones : h("div", { class: "muted", text: "No lights yet." })));
+    card("Lights and screen areas", multi ? "Each light follows a display and a part of it. Switch a light off here to leave it out of sync."
+      : "Each light follows its part of the screen. Switch a light off here to leave it out of sync.", S.lights.length ? zones : h("div", { class: "muted", text: "No lights yet." })));
   c.append(h("div", { class: "toolbar", style: { marginTop: 0 } }, h("h2", { text: "Screen sync" }), confirmBtn("Reset to defaults", () => api.reset("screen"), "btn ghost danger")));
   c.append(h("div", { class: "split" }, left, right));
 }
@@ -1119,12 +1146,13 @@ function drawerLightSettings(body, key) {
   body.append(h("div", { class: "stack" },
     card("Room", null, select(roomChoices, () => lightByIp(ip)?.room || "", v => v === "__new__" ? roomModal([ip]) : api.set_light_room(ip, v || null))),
     card("Sync", "How this light behaves during screen and music sync.", h("div", { class: "fields" },
+      h("div", { class: "field two", style: { gridTemplateColumns: "130px 1fr" } }, h("label", { text: "Display" }), select(() => displayChoices(ip), () => lightByIp(ip)?.display || 0, v => api.set_light(ip, "display", +v))),
       h("div", { class: "field two", style: { gridTemplateColumns: "130px 1fr" } }, h("label", { text: "Screen area" }), select(STATIC.zones, () => lightByIp(ip)?.zone, v => api.set_light(ip, "zone", v))),
       h("div", { class: "field", style: { gridTemplateColumns: "130px 1fr 50px" } }, h("label", { text: "Brightness limit" }), scale, scaleVal),
       h("div", { class: "field two", style: { gridTemplateColumns: "1fr auto" } }, h("label", { text: "Include in screen and music sync" }), toggle(() => lightByIp(ip)?.enabled, v => api.set_light(ip, "enabled", v))))),
     card("This light", `IP address ${l.ip}`, h("div", { class: "row" },
       h("button", { class: "btn", text: "Rename", onclick: () => drawerRename && drawerRename() }),
-      h("button", { class: "btn", text: "Identify", title: "Flashes the light soft yellow", onclick: () => api.identify(ip) }),
+      h("button", { class: "btn", text: "Identify", title: "Flashes the light warm white once", onclick: () => api.identify(ip) }),
       confirmBtn("Remove light", () => { closeDrawer(); api.remove_light(ip); })))));
 }
 

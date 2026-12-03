@@ -312,3 +312,10 @@ input[type=time]::-webkit-calendar-picker-indicator { filter: invert(0.7); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Screen sync page, lights list with two or more displays */
+.zone-item { display: grid; gap: 8px; }
+.zone-item + .zone-item { padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.zone-picks { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 8px; }
+.zone-picks .select > button { min-width: 0; }
+.select .sel-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

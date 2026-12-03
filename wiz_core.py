@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import socket
+import struct
 import sys
 import threading
 import time
@@ -482,6 +483,85 @@ class BulbEngine(threading.Thread):
         raise NotImplementedError
 
 
+_BUILT_IN = (0x80000000, 6, 11, 13)     # Windows output types for a laptop's own panel (internal, LVDS, eDP, UDI)
+
+
+def display_names():
+    """
+    Windows' own name for each active display, keyed by its position and size:
+    {(left, top, width, height): (name, is_main, is_built_in)}. Names come from the display's EDID,
+    such as "LG ULTRAGEAR"; a laptop panel is called "Built-in display". Returns {} if Windows does not answer.
+    """
+    if sys.platform != "win32":
+        return {}
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+
+        class MONITORINFOEXW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD), ("szDevice", wintypes.WCHAR * 32)]
+
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                                       ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+        user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.c_void_p, enum_proc, wintypes.LPARAM]
+        rects = {}                                 # GDI device name, like \\.\DISPLAY1 -> (rect, is_main)
+
+        def on_monitor(hmon, hdc, rc, lp):
+            mi = MONITORINFOEXW()
+            mi.cbSize = ctypes.sizeof(mi)
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                r = mi.rcMonitor
+                rects[mi.szDevice] = ((r.left, r.top, r.right - r.left, r.bottom - r.top), bool(mi.dwFlags & 1))
+            return True
+
+        callback = enum_proc(on_monitor)
+        user32.EnumDisplayMonitors(None, None, callback, 0)
+
+        # GDI device name -> (EDID name, output type), through the display configuration API.
+        # Raw buffers with the documented sizes: a path is 72 bytes, a mode 64; the name requests are 84 and 420.
+        names = {}
+        u32 = ctypes.c_uint32
+        user32.GetDisplayConfigBufferSizes.argtypes = [u32, ctypes.POINTER(u32), ctypes.POINTER(u32)]
+        user32.QueryDisplayConfig.argtypes = [u32, ctypes.POINTER(u32), ctypes.c_void_p, ctypes.POINTER(u32),
+                                              ctypes.c_void_p, ctypes.c_void_p]
+        user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+        only_active = 2
+        n_paths, n_modes = u32(0), u32(0)
+        if user32.GetDisplayConfigBufferSizes(only_active, ctypes.byref(n_paths), ctypes.byref(n_modes)) == 0:
+            paths = ctypes.create_string_buffer(max(1, n_paths.value) * 72)
+            modes = ctypes.create_string_buffer(max(1, n_modes.value) * 64)
+            if user32.QueryDisplayConfig(only_active, ctypes.byref(n_paths), paths, ctypes.byref(n_modes),
+                                         modes, None) == 0:
+                for i in range(n_paths.value):
+                    base = i * 72
+                    s_lo, s_hi, s_id = struct.unpack_from("<IiI", paths, base)
+                    t_lo, t_hi, t_id = struct.unpack_from("<IiI", paths, base + 20)
+                    tech = struct.unpack_from("<I", paths, base + 36)[0]
+                    src = ctypes.create_string_buffer(84)
+                    struct.pack_into("<IIIiI", src, 0, 1, 84, s_lo, s_hi, s_id)
+                    if user32.DisplayConfigGetDeviceInfo(src) != 0:
+                        continue
+                    gdi = ctypes.wstring_at(ctypes.addressof(src) + 20, 32).split("\0")[0]
+                    tgt = ctypes.create_string_buffer(420)
+                    struct.pack_into("<IIIiI", tgt, 0, 2, 420, t_lo, t_hi, t_id)
+                    edid = ""
+                    if user32.DisplayConfigGetDeviceInfo(tgt) == 0:
+                        edid = ctypes.wstring_at(ctypes.addressof(tgt) + 36, 64).split("\0")[0].strip()
+                    names[gdi] = (edid, tech)
+
+        out = {}
+        for dev, (rect, main) in rects.items():
+            edid, tech = names.get(dev, ("", None))
+            built_in = tech in _BUILT_IN
+            out[rect] = ("Built-in display" if built_in else edid, main, built_in)
+        return out
+    except Exception:
+        return {}
+
+
 class ScreenEngine(BulbEngine):
     """Captures the screen and drives the bulbs. Reads settings live every frame."""
     kind = "Screen"
@@ -503,23 +583,28 @@ class ScreenEngine(BulbEngine):
                 for ip in bulbs:
                     self.remember(ip)
 
-                mon_idx = s["monitor"] if 0 < s["monitor"] < len(sct.monitors) else 1
+                main_idx = s["monitor"] if 0 < s["monitor"] < len(sct.monitors) else 1
                 step = max(1, int(s["sample_step"]))
-                shot = np.asarray(sct.grab(sct.monitors[mon_idx]))
-                frame = shot[::step, ::step, 2::-1]
-                frame = crop_margins(frame, s)
-                if s["ignore_black_bars"]:
-                    frame = strip_black_bars(frame)
+                frames_now = {}       # display -> its prepared frame, grabbed once per frame and only if needed
 
-                picked = {}           # screen area -> its color this frame, shared by lights on the same area
+                def frame_of(idx):
+                    if idx not in frames_now:
+                        shot = np.asarray(sct.grab(sct.monitors[idx]))
+                        fr = crop_margins(shot[::step, ::step, 2::-1], s)
+                        frames_now[idx] = strip_black_bars(fr) if s["ignore_black_bars"] else fr
+                    return frames_now[idx]
+
+                picked = {}           # (display, screen area) -> its color this frame, shared by lights on it
                 for ip, b in bulbs.items():
                     if self.held(ip):
                         last_sent.pop(ip, None)
                         continue
+                    own = b.get("display", 0)     # 0 means: follow the display chosen on the Screen sync page
+                    idx = own if isinstance(own, int) and 0 < own < len(sct.monitors) else main_idx
                     zone = b.get("zone", "Full screen")
-                    if zone not in picked:
-                        picked[zone] = pick_color(crop_zone(frame, zone), s["color_mode"], s["saturation"])
-                    r, g, bl, bright = picked[zone]
+                    if (idx, zone) not in picked:
+                        picked[idx, zone] = pick_color(crop_zone(frame_of(idx), zone), s["color_mode"], s["saturation"])
+                    r, g, bl, bright = picked[idx, zone]
                     a = max(0.0, min(0.95, float(s["smoothing"])))
                     new = np.array([r, g, bl, bright], dtype=np.float32)
                     prev = smooth.get(ip)

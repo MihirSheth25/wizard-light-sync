@@ -12,7 +12,7 @@
 
 WiZard talks to WiZ bulbs over your home Wi-Fi. Nothing goes through a cloud service, and changes reach the bulbs right away.
 
-- **Screen sync.** Each light takes the color of the part of the screen you choose (full screen, a half, the center or a corner), up to 20 times a second. Pick Vivid, Average or Dominant color, and save your favorite settings as presets.
+- **Screen sync.** Each light takes the color of the part of the screen you choose (full screen, a half, the center or a corner), up to 20 times a second. With two or more displays, pick the one the lights follow, or let each light follow its own display. Pick Vivid, Average or Dominant color, and save your favorite settings as presets.
 - **Music sync.** Lights react to whatever plays on the PC (Spotify, YouTube, games) through Windows loopback audio. There are five styles:
   - **Calm rhythm** holds one color, swells with each beat between a low and a high brightness, and moves to a new color every few beats.
   - **Dynamic rhythm** holds one color, flashes it on with each beat and off in between, and moves to a new color every few beats.
@@ -90,7 +90,7 @@ The app ends up in `dist\WiZard.exe`. Exit WiZard from the tray before you rebui
 ## Using it
 
 1. Find your lights on the Lights page. Click the pencil to rename one, or the sun button to identify it.
-2. Open a light and pick its screen area under Settings. A light on the left of your desk usually looks best on Left half.
+2. With more than one display, pick the one you watch in the **Display** card at the top of the Screen sync page. Then open a light and pick its screen area under Settings. A light on the left of your desk usually looks best on Left half. A light can also follow a different display from the same place.
 3. Choose **Screen** or **Music** at the top right, then click **Start sync**.
 4. Click a light, or a room on the Rooms page, to open its Control, Scenes, Schedules and Settings tabs.
 5. Closing the window keeps WiZard in the tray, so schedules still run. Click the tray icon and choose **Exit** to quit.
@@ -179,7 +179,9 @@ python tools\dev_server.py
 | --- | --- |
 | Find lights finds nothing | Make sure the PC and bulbs are on the same network and local communication is allowed in the WiZ app. Some guest networks and mesh setups block broadcast traffic, so try adding the light by IP address. |
 | The window is blank | Install or repair the Microsoft Edge WebView2 Runtime. |
-| Lights stay one color during screen sync | Check which monitor is chosen on the Screen sync page. With two displays, pick the one you watch. |
+| Lights stay one color during screen sync | Check the **Display** card at the top of the Screen sync page, and each light's Display setting. With two displays, pick the one you watch. |
+| Screen sync works on the desktop but not in a game | Turn off adaptive sync (G-SYNC, FreeSync or variable refresh rate) on the monitor or in the NVIDIA Control Panel. With it on, the game's frames skip the Windows desktop, so screen capture sees black. |
+| The lights go dark for Netflix, Disney+ and similar | Streaming services block screen capture of their video as copy protection, so WiZard sees a black picture. Music sync can follow their sound instead. |
 | Colors look washed out | Raise Color intensity, or switch Color mode to Dominant. |
 | Music sync does nothing | Make sure sound plays through the default output device. If the page says music sync needs one more package, run `python -m pip install soundcard` and restart the app. |
 | The taskbar shows an old icon | Unpin WiZard, start the new .exe, and pin it again. Windows caches pinned icons. |

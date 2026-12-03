@@ -58,6 +58,7 @@ class Controller:
         self.current_scene = None         # (scene id, target key) while a scene plays from the app
         self.status = ""
         self.side_display = None          # "left" or "right" when Windows shows a second display
+        self.monitor_list = self.monitors()   # the displays Windows shows, refreshed while the window is open
         self.visible = True               # is the window showing; work for it pauses when hidden
         self.quitting = False
         self.discovering = False
@@ -206,6 +207,7 @@ class Controller:
             room = self.room_of(ip)
             lights.append({"ip": ip, "name": b.get("name", ip), "zone": b.get("zone", "Full screen"),
                            "enabled": b.get("enabled", True), "scale": b.get("brightness_scale", 100),
+                           "display": b.get("display", 0),
                            "room": room["id"] if room else None,
                            "rgb": list(rgb) if rgb else None, "dim": dim, "words": words or "",
                            "side": W_side(b.get("zone", "Full screen"), len(lights))})
@@ -231,6 +233,7 @@ class Controller:
             "preset_changed": self.preset_changed(),
             "music_changed": self.music_changed(),
             "side_display": self.side_display,
+            "monitors": self.monitor_list,
             "status": self.status,
             "discovering": self.discovering,
         }
@@ -419,10 +422,15 @@ class Controller:
         return {"ok": True, "message": f"Added {ip}."}
 
     def set_light(self, ip, key, value):
-        if key not in ("name", "zone", "enabled", "brightness_scale"):
+        if key not in ("name", "zone", "enabled", "brightness_scale", "display"):
             return False
         if key == "name":
             value = " ".join(str(value).split())[:40] or ip
+        if key == "display":
+            try:
+                value = max(0, int(value))      # 0 = the display chosen on the Screen sync page
+            except (TypeError, ValueError):
+                return False
         with self.lock:
             if ip not in self.settings["bulbs"]:
                 return False
@@ -699,22 +707,39 @@ class Controller:
                         side = "left" if dx < 0 else "right"
                 except Exception:
                     side = None
-                if side != self.side_display:
-                    self.side_display = side
+                mons = self.monitors()
+                if side != self.side_display or mons != self.monitor_list:
+                    self.side_display, self.monitor_list = side, mons
                     self.changed()
             time.sleep(4)
 
     def monitors(self):
+        """The displays in screen capture order, with the names Windows uses for them."""
         try:
             import mss
             grabber = getattr(mss, "MSS", None) or mss.mss
             with grabber() as sct:
                 mons = sct.monitors[1:]
-            return [{"index": i, "label": f"Monitor {i}, {m['width']} x {m['height']}"
-                                          + (", main" if m["left"] == 0 and m["top"] == 0 else "")}
-                    for i, m in enumerate(mons, start=1)] or [{"index": 1, "label": "Monitor 1"}]
         except Exception:
-            return [{"index": 1, "label": "Monitor 1"}]
+            mons = []
+        known = W.display_names()
+        out = []
+        for i, m in enumerate(mons, start=1):
+            name, main, built_in = known.get((m["left"], m["top"], m["width"], m["height"]),
+                                             ("", m["left"] == 0 and m["top"] == 0, False))
+            out.append({"index": i, "name": name or f"Display {i}", "size": f"{m['width']} x {m['height']}",
+                        "main": main, "built_in": built_in})
+        seen = {}
+        for d in out:                                  # two identical monitors: "LG ULTRAGEAR 1" and "2"
+            seen.setdefault(d["name"], []).append(d)
+        for same in seen.values():
+            if len(same) > 1:
+                for n, d in enumerate(same, start=1):
+                    d["name"] = f"{d['name']} {n}"
+        for d in out:
+            d["label"] = f"{d['name']} ({d['size']}{', main' if d['main'] else ''})"
+        return out or [{"index": 1, "name": "Display 1", "size": "", "main": True, "built_in": False,
+                        "label": "Display 1"}]
 
     # ------------------------------------------------------------ presets
     def screen_values(self):
