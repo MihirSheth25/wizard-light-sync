@@ -12,7 +12,7 @@
 
 WiZard talks to WiZ bulbs over your home Wi-Fi. Nothing goes through a cloud service, and changes reach the bulbs right away.
 
-- **Screen sync.** Each light takes the color of the part of the screen you choose (full screen, a half, the center or a corner), up to 20 times a second. With two or more displays, pick the one the lights follow, or let each light follow its own display. Pick Vivid, Average or Dominant color, and save your favorite settings as presets.
+- **Screen sync.** Each light takes the color of the part of the screen you choose (full screen, a half, the center or a corner), up to 20 times a second. You can also draw a **custom area** on a picture of the screen, such as a video playing in a window. With two or more displays, pick the one the lights follow, or let each light follow its own display. Pick Vivid, Average or Dominant color, turn on **Motion boost** to brighten the lights during fast action, and save your favorite settings as presets.
 - **Music sync.** Lights react to whatever plays on the PC (Spotify, YouTube, games) through Windows loopback audio. There are five styles:
   - **Calm rhythm** holds one color, swells with each beat between a low and a high brightness, and moves to a new color every few beats.
   - **Dynamic rhythm** holds one color, flashes it on with each beat and off in between, and moves to a new color every few beats.
@@ -23,7 +23,7 @@ WiZard talks to WiZ bulbs over your home Wi-Fi. Nothing goes through a cloud ser
 - **Scenes.** All 34 built-in WiZ scenes, from Fireplace and Ocean to Cozy, Diwali and Alarm, with speed and brightness.
 - **Rooms.** Group lights into rooms and control a room as one light.
 - **Schedules.** Turn lights on or off, set a white, color or scene, run wake-up and bedtime fades, or start and stop sync on chosen days.
-- **Room preview.** The top of the Lights page shows each light's color on the wall. The monitor shows what is driving the lights: a play symbol for screen sync, an equalizer for music sync, the scene or color otherwise, and a second display on the matching side if Windows has one.
+- **Room preview.** The top of the Lights page shows each light's color on the wall. The monitor shows what is driving the lights: a play symbol for screen sync, an equalizer for music sync, the scene or color otherwise, and a second display where Windows has it: beside, above or below.
 - **Light tools.** Rename a light in place, and use **Identify** to flash it warm white once so you can tell which bulb is which.
 - **Tray menu.** Click the tray icon for a menu in the app's style, or double-click it to open WiZard. Start with Windows, and only one copy runs at a time.
 - **Light on your PC.** The window runs at below-normal priority, switches to Windows efficiency mode and pauses its page while hidden in the tray, and screen sync works out a frame in about 2 ms. See [Performance](#performance).
@@ -43,15 +43,21 @@ The tray menu opens with one click on the tray icon:
 
 <img src="docs/screenshots/tray-menu.png" width="300" alt="Tray menu">
 
+## Download
+
+Get **WiZard-Setup** from the [latest release](https://github.com/MihirSheth25/wizard-light-sync/releases/latest) and run it. It installs for your Windows account only, so it does not ask for administrator rights, and it adds WiZard to the Start menu and to Windows' list of installed apps. To remove it, uninstall it from Settings, Apps. A zip with just the .exe is there too if you prefer not to install.
+
+Windows may show "Windows protected your PC" because WiZard is not code-signed. Click **More info**, then **Run anyway**.
+
 ## Requirements
 
 - Windows 10 or 11. Screen capture, the tray, loopback audio and the window are written for Windows. Other systems are untested.
-- Python 3.10 or newer.
+- Python 3.10 or newer, only to run from source or build the app.
 - Microsoft Edge WebView2 Runtime. It comes with Windows 11 and is already installed on most Windows 10 PCs. If the window stays blank, install it from Microsoft.
 - WiZ bulbs on the same Wi-Fi network as the PC.
 - Local communication allowed in the WiZ phone app. On recent versions of the app this setting is under Settings, then Security. The name and place can change between app versions.
 
-## Install and run
+## Run from source
 
 Open PowerShell and run these one at a time:
 
@@ -87,17 +93,33 @@ pyinstaller --noconfirm --onefile --windowed --name "WiZard" --icon wiz.ico --ad
 
 The app ends up in `dist\WiZard.exe`. Exit WiZard from the tray before you rebuild, or Windows will refuse to replace the file. If you share the .exe with other people, read [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) first, because the .exe contains other projects' code.
 
+### Build the installer
+
+The installer is made with [NSIS](https://nsis.sourceforge.io) 3 from `installer/wizard.nsi`. After building the .exe, collect the license files that must ship with it:
+
+```powershell
+python tools\collect_licenses.py
+```
+
+Then build the installer, with the version number you are releasing:
+
+```powershell
+& "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=1.1.0 installer\wizard.nsi
+```
+
+`WiZard-Setup-1.1.0.exe` appears in the project folder. It closes a running WiZard the normal way before it replaces the app, using `WiZard.exe --quit`.
+
 ## Using it
 
 1. Find your lights on the Lights page. Click the pencil to rename one, or the sun button to identify it.
-2. With more than one display, pick the one you watch in the **Display** card at the top of the Screen sync page. Then open a light and pick its screen area under Settings. A light on the left of your desk usually looks best on Left half. A light can also follow a different display from the same place.
+2. With more than one display, pick the one you watch in the **Display** card at the top of the Screen sync page. Then open a light and pick its screen area under Settings. A light on the left of your desk usually looks best on Left half. Pick **Custom area** to draw the exact part of the screen it follows. A light can also follow a different display from the same place.
 3. Choose **Screen** or **Music** at the top right, then click **Start sync**.
 4. Click a light, or a room on the Rooms page, to open its Control, Scenes, Schedules and Settings tabs.
 5. Closing the window keeps WiZard in the tray, so schedules still run. Click the tray icon and choose **Exit** to quit.
 
 ### Screen sync presets
 
-The presets list on the Screen sync page loads a full set of screen sync settings. Change anything on the page and a note says the settings differ from the preset. Click **Save** to store the change in that preset. Pick **Create new** at the end of the list, type a name, adjust the settings and click **Save** to add your own. **Reset to defaults** puts the page back to the app's original values and leaves every preset alone.
+The presets list on the Screen sync page loads a full set of screen sync settings. Change anything on the page and a note says the settings differ from the preset. Click **Save** to store the change in that preset, or **Rename** to give it a new name. Pick **Create new** at the end of the list, type a name, adjust the settings and click **Save** to add your own. **Reset to defaults** puts the page back to the app's original values and leaves every preset alone.
 
 ### Music sync styles
 
@@ -169,6 +191,8 @@ python tools\dev_server.py
 | `wiz.ico` | App and taskbar icon |
 | `tools/dev_server.py` | Browser preview of the interface |
 | `tools/benchmark.py` | Measures the hot paths on your PC |
+| `tools/collect_licenses.py` | Gathers the license files that ship with the .exe and the installer |
+| `installer/` | Installer script and artwork (NSIS) |
 | `docs/` | Performance notes and the screenshots in this README |
 | `requirements.txt` | Python packages the app needs |
 | `THIRD_PARTY_NOTICES.md` | Licenses of the packages WiZard uses |
@@ -178,6 +202,7 @@ python tools\dev_server.py
 | Problem | Try this |
 | --- | --- |
 | Find lights finds nothing | Make sure the PC and bulbs are on the same network and local communication is allowed in the WiZ app. Some guest networks and mesh setups block broadcast traffic, so try adding the light by IP address. |
+| Windows says "Windows protected your PC" | WiZard is not code-signed. Click **More info**, then **Run anyway**. |
 | The window is blank | Install or repair the Microsoft Edge WebView2 Runtime. |
 | Lights stay one color during screen sync | Check the **Display** card at the top of the Screen sync page, and each light's Display setting. With two displays, pick the one you watch. |
 | Screen sync works on the desktop but not in a game | Turn off adaptive sync (G-SYNC, FreeSync or variable refresh rate) on the monitor or in the NVIDIA Control Panel. With it on, the game's frames skip the Windows desktop, so screen capture sees black. |
