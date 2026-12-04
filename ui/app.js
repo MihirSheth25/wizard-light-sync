@@ -129,10 +129,19 @@ const roomById = id => S.rooms.find(r => r.id === id);
 const keyIps = key => key === "all" ? S.lights.map(l => l.ip) : key.startsWith("light:") ? [key.slice(6)] : (roomById(key.slice(5))?.lights || []);
 const keyName = key => key === "all" ? "All lights" : key.startsWith("light:") ? (lightByIp(key.slice(6))?.name || "Light") : (roomById(key.slice(5))?.name || "Room");
 const isOn = l => l.on ?? !!l.rgb;
+const isSynced = l => !!l && l.words === "Syncing";
+const syncedText = () => `Synced to ${S.sync.kind === "Music" ? "music" : "screen"}`;
+// while a light syncs, its brightness bar gives way to a short note, so nothing redraws every frame
+function syncFoot(sl, value, note, synced) {
+  sl.style.display = value.style.display = synced ? "none" : "";
+  note.style.display = synced ? "" : "none";
+  if (synced && note.textContent !== syncedText()) note.textContent = syncedText();
+  if (!synced) sl.sync();
+}
 function lookText(l) {
   if (!l.rgb) return l.words === "Not answering" ? "Not answering" : "Off";
   const w = l.words === "Color" ? hueName(l.rgb) : (l.words || "On");
-  return w === "Syncing" ? `Syncing, ${l.dim}%` : `${w}, ${l.dim}%`;
+  return w === "Syncing" ? "Syncing" : `${w}, ${l.dim}%`;
 }
 
 // ------------------------------------------------------------------ messages from Python
@@ -165,7 +174,7 @@ function applyLive(d) {
     const c = d.colors[l.ip];
     if (c) { l.rgb = c[0]; l.dim = c[1]; l.words = c[2]; }
   }
-  S.sync.fps = d.fps; S.sync.bpm = d.bpm;
+  S.sync.fps = d.fps; S.sync.bpm = d.bpm; S.sync.capture = d.capture || "";
   liveHooks.forEach(f => f());
   if (drawerKey) drawerUpdaters.forEach(f => f());
   drawStages();
@@ -450,10 +459,18 @@ function toggle(get, set, label) {
   return el;
 }
 
+// paint a range input's fill so it ends exactly under the middle of the 16px thumb
+function paintRange(el, min, max) {
+  if (el.classList.contains("kelvin")) return;
+  const f = Math.min(1, Math.max(0, (el.value - min) / (max - min)));
+  const at = `calc(8px + (100% - 16px) * ${f.toFixed(4)})`;
+  el.style.backgroundImage = `linear-gradient(to right, var(--accent) 0 ${at}, #33363f ${at} 100%)`;
+}
+
 function slider({ min, max, step = 1, get, onInput, onChange, kelvin = false, label }) {
   const el = h("input", { type: "range", min, max, step, class: kelvin ? "kelvin" : null, "aria-label": label || "" });
   let dragging = false;
-  const paint = () => el.style.setProperty("--p", `${((el.value - min) / (max - min)) * 100}%`);
+  const paint = () => paintRange(el, min, max);
   el.addEventListener("pointerdown", e => { dragging = true; e.stopPropagation(); });
   el.addEventListener("click", e => e.stopPropagation());
   el.addEventListener("input", () => { paint(); onInput && onInput(+el.value); });
@@ -461,6 +478,7 @@ function slider({ min, max, step = 1, get, onInput, onChange, kelvin = false, la
   el.addEventListener("pointerup", () => { dragging = false; });
   const up = () => { if (dragging || document.activeElement === el && el.matches(":active")) return; const v = get(); if (v != null) { el.value = v; paint(); } };
   up(); reg(up);
+  el.sync = up;          // tiles call this on live updates too, so the thumb follows the light while syncing
   return el;
 }
 
@@ -798,6 +816,7 @@ function lightTile(l) {
   const sub = h("div", { class: "tile-sub" });
   const value = h("span", { class: "num" });
   const send = throttle(v => api.set_brightness(`light:${ip}`, v, false), 70);
+  const note = h("span", { class: "synced-note" });
   const sl = slider({ min: 10, max: 100, label: `${l.name} brightness`, get: () => lightByIp(ip)?.dim || null,
     onInput: v => { value.textContent = v + "%"; send(v); }, onChange: v => api.set_brightness(`light:${ip}`, v, true) });
   const name = nameCell(l.name, v => api.set_light(ip, "name", v));
@@ -808,14 +827,15 @@ function lightTile(l) {
     h("div", { class: "tile-main" },
       h("div", { class: "tile-head" }, o, h("div", { class: "tile-body" }, name, sub),
         toggle(() => isOn(lightByIp(ip)), on => api.power(`light:${ip}`, on), `${l.name} power`)),
-      h("div", { class: "tile-foot" }, icon("lights", 16), sl, value)),
+      h("div", { class: "tile-foot" }, icon("lights", 16), sl, value, note)),
     actions);
   const up = () => {
     const cur = lightByIp(ip); if (!cur) return;
+    syncFoot(sl, value, note, isSynced(cur));
     paintBulb(o, cur);
     const room = cur.room ? roomById(cur.room)?.name : null;
     sub.textContent = (room ? room + "  ·  " : "") + lookText(cur);
-    if (!sl.matches(":active")) value.textContent = (cur.rgb ? cur.dim : 0) + "%";
+    if (!sl.matches(":active") && !isSynced(cur)) value.textContent = (cur.rgb ? cur.dim : 0) + "%";
     tile.classList.toggle("selected", drawerKey === `light:${ip}`);
   };
   up(); updaters.push(up); liveHooks.push(up);
@@ -847,21 +867,24 @@ function roomTile(r) {
   const value = h("span", { class: "num" });
   const key = `room:${r.id}`;
   const send = throttle(v => api.set_brightness(key, v, false), 70);
+  const note = h("span", { class: "synced-note" });
   const sl = slider({ min: 10, max: 100, label: `${r.name} brightness`,
     get: () => { const on = keyIps(key).map(lightByIp).filter(l => l && l.rgb); return on.length ? Math.round(on.reduce((a, l) => a + l.dim, 0) / on.length) : null; },
     onInput: v => { value.textContent = v + "%"; send(v); }, onChange: v => api.set_brightness(key, v, true) });
   const tile = h("div", { class: "tile", onclick: () => openSoon(key) },
     h("div", { class: "tile-head" }, h("div", { class: "tile-body" }, nameCell(r.name, v => api.rename_room(r.id, v)), sub),
       toggle(() => keyIps(key).some(ip => isOn(lightByIp(ip) || {})), on => api.power(key, on), `${r.name} power`)),
-    h("div", { class: "tile-foot" }, stack, sl, value));
+    h("div", { class: "tile-foot" }, stack, sl, value, note));
   const up = () => {
     const room = roomById(r.id); if (!room) return;
     const ls = room.lights.map(lightByIp).filter(Boolean);
+    const synced = ls.some(isSynced);
+    syncFoot(sl, value, note, synced);
     if (stack.children.length !== ls.length) { stack.innerHTML = ""; ls.forEach(() => stack.append(h("span", { class: "orb" }))); }
     ls.forEach((l, i) => paintOrb(stack.children[i], l));
     const on = ls.filter(isOn).length;
     sub.textContent = !ls.length ? "No lights yet" : `${ls.length} ${ls.length === 1 ? "light" : "lights"}  ·  ${on ? on + " on" : "All off"}`;
-    if (!sl.matches(":active")) { const v = sl.value; value.textContent = (on ? v : 0) + "%"; }
+    if (!sl.matches(":active") && !synced) { const v = sl.value; value.textContent = (on ? v : 0) + "%"; }
     tile.classList.toggle("selected", drawerKey === key);
   };
   up(); updaters.push(up); liveHooks.push(up);
@@ -988,8 +1011,22 @@ function pageScreen(c) {
     : card("Display", "Connect another display to choose which one the lights follow.", displayNote);
   const noteUp = () => { const m = mainDisplay(); displayNote.textContent = [m.name, m.size, m.main ? "main display" : ""].filter(Boolean).join(", "); };
   noteUp(); reg(noteUp);
+  const compatNote = h("div", { class: "muted", style: { fontSize: "12px" } });
+  const compatUp = () => {
+    const on = S.settings.compat_capture, said = S.sync.on && S.sync.kind === "Screen" ? S.sync.capture : "";
+    compatNote.textContent = said || (on ? "On. Screen sync uses it whenever it runs." : "");
+    compatNote.style.color = /could not|problem|normal method/.test(said) ? "var(--danger)" : "";
+    compatNote.style.display = compatNote.textContent ? "" : "none";
+  };
+  compatUp(); reg(compatUp); liveHooks.push(compatUp);
+  const compatCard = card("Capture", null, h("div", { class: "fields" },
+    h("div", { class: "field switch" }, h("label", { text: "Compatibility mode" }),
+      h("div", {}, toggle(() => S.settings.compat_capture, v => api.set_setting("compat_capture", v), "Compatibility mode"))),
+    h("div", { class: "muted", style: { fontSize: "12px" }, text: "Turn this on if the lights freeze or stop following some games, while other apps still work. It uses another Windows capture method that can see those games. It uses a little more power and shows HDR colors less accurately." }),
+    compatNote));
   const left = h("div", { class: "stack" },
     displayCard,
+    compatCard,
     card("Presets", "Pick a preset to load its settings. Pick Create new at the end of the list to make your own.", presetRow, status),
     card("Color", "How the app turns your screen into one color for each light.", h("div", { class: "fields" },
       h("div", { class: "field two" }, h("label", { text: "Color mode" }), h("div", {}, seg(STATIC.color_modes, () => S.settings.color_mode, v => api.set_setting("color_mode", v)))),
@@ -1139,7 +1176,7 @@ function scheduleModal(existing, key = "all") {
       if (v[k] == null) v[k] = def;
       const out = h("span", { class: "value", text: fmt(v[k]) });
       const s = h("input", { type: "range", min, max, step, value: v[k] });
-      const paint = () => s.style.setProperty("--p", `${((s.value - min) / (max - min)) * 100}%`); paint();
+      const paint = () => paintRange(s, min, max); paint();
       s.oninput = () => { v[k] = +s.value; out.textContent = fmt(v[k]); paint(); };
       return h("div", { class: "field" }, h("label", { text: label }), s, out);
     };

@@ -12,7 +12,7 @@
 
 WiZard talks to WiZ bulbs over your home Wi-Fi. Nothing goes through a cloud service, and changes reach the bulbs right away.
 
-- **Screen sync.** Each light takes the color of the part of the screen you choose (full screen, a half, the center or a corner), up to 20 times a second. You can also draw a **custom area** on a picture of the screen, such as a video playing in a window. With two or more displays, pick the one the lights follow, or let each light follow its own display. Pick Vivid, Average or Dominant color, turn on **Motion boost** to brighten the lights during fast action, and save your favorite settings as presets.
+- **Screen sync.** Each light takes the color of the part of the screen you choose (full screen, a half, the center or a corner), up to 20 times a second. You can also draw a **custom area** on a picture of the screen, such as a video playing in a window. With two or more displays, pick the one the lights follow, or let each light follow its own display. Pick Vivid, Average or Dominant color, turn on **Motion boost** to brighten the lights during fast action, and save your favorite settings as presets. If the lights freeze in a game, turn on **Compatibility mode**, which captures what the display itself shows.
 - **Music sync.** Lights react to whatever plays on the PC (Spotify, YouTube, games) through Windows loopback audio. There are five styles:
   - **Calm rhythm** holds one color, swells with each beat between a low and a high brightness, and moves to a new color every few beats.
   - **Dynamic rhythm** holds one color, flashes it on with each beat and off in between, and moves to a new color every few beats.
@@ -106,10 +106,10 @@ python tools\collect_licenses.py
 Then build the installer, with the version number you are releasing:
 
 ```powershell
-& "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=1.2.0 installer\wizard.nsi
+& "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=1.3.0 installer\wizard.nsi
 ```
 
-`WiZard-Setup-1.2.0.exe` appears in the project folder. It closes a running WiZard the normal way before it replaces the app, using `WiZard.exe --quit`.
+`WiZard-Setup-1.3.0.exe` appears in the project folder. It closes a running WiZard the normal way before it replaces the app, using `WiZard.exe --quit`.
 
 ## Using it
 
@@ -144,7 +144,9 @@ WiZ bulbs accept JSON messages over UDP on port 38899 on the local network.
 | `{"method":"setPilot","params":{"temp":3000,"dimming":70}}` | Set a white |
 | `{"method":"setPilot","params":{"sceneId":6,"speed":100,"dimming":100}}` | Play a scene |
 
-Screen sync grabs the chosen monitor with `mss`, samples every Nth pixel, and turns each light's screen area into one color. Then it applies smoothing and a brightness curve and sends the result only when the color has changed enough.
+Screen sync grabs the chosen monitor with `mss`, or with DXGI Desktop Duplication in Compatibility mode, samples every Nth pixel, and turns each light's screen area into one color. Then it applies smoothing and a brightness curve and sends the result only when the color has changed enough.
+
+Some games hand their frames straight to the display instead of drawing them through the Windows desktop, for example with adaptive sync on or the flip presentation model. `mss` copies the desktop, so it keeps seeing the last frame. Compatibility mode (`wiz_capture.py`) uses DXGI Desktop Duplication, called through `ctypes` with no extra packages, which reads what the display is actually showing. It creates a DirectX device on the graphics chip that drives each display, copies each new frame to a small buffer the CPU can read, and skips frames where only the mouse moved. If a display cannot be duplicated, that display falls back to `mss` and tries again two seconds later. Output is 8-bit, so HDR colors come through clipped.
 
 Music sync reads the speakers' loopback stream with `soundcard` and splits each block into frequency bands. The rhythm styles look for sudden jumps in kick-drum energy, estimate the tempo from the gaps between kicks, and run a beat grid at 40 ticks a second. Each light gets at most about 16 messages a second, which the bulbs handle smoothly.
 
@@ -155,6 +157,7 @@ This protocol is not an official, documented API. A firmware update could change
 | Layer | File | What it does |
 | --- | --- | --- |
 | Engine | `wiz_core.py` | Bulb protocol, settings file, screen and music sync engines, beat and tempo tracking, fades |
+| Capture | `wiz_capture.py` | Compatibility mode screen capture (DXGI Desktop Duplication through `ctypes`) |
 | Controller | `wiz_controller.py` | App state, rooms, schedules, sleep timers, presets and sync, with no interface code |
 | Host | `wizard.py` | Window (pywebview on WebView2), JavaScript bridge, tray icon and menu, single copy, Windows power and memory tuning |
 | Interface | `ui/` | The page itself: `index.html`, `style.css`, `app.js`, and `tray.html` for the tray menu |
@@ -189,11 +192,13 @@ python tools\dev_server.py
 | `wizard.py` | Starts the app: window, tray, bridge to the page |
 | `wiz_controller.py` | App state and actions, independent of the interface |
 | `wiz_core.py` | Bulb protocol, settings and sync engines |
+| `wiz_capture.py` | Compatibility mode screen capture |
 | `ui/` | The interface (HTML, CSS, JavaScript) and the logo |
 | `assets/` | Logo and tray icons as PNG files |
 | `wiz.ico` | App and taskbar icon |
 | `tools/dev_server.py` | Browser preview of the interface |
 | `tools/benchmark.py` | Measures the hot paths on your PC |
+| `tools/capture_test.py` | Compares the normal capture and Compatibility mode on your PC, for example in a game |
 | `tools/collect_licenses.py` | Gathers the license files that ship with the .exe and the installer |
 | `installer/` | Installer script and artwork (NSIS) |
 | `docs/` | Performance notes and the screenshots in this README |
@@ -208,7 +213,7 @@ python tools\dev_server.py
 | Windows says "Windows protected your PC" | WiZard is not code-signed. Click **More info**, then **Run anyway**. |
 | The window is blank | Install or repair the Microsoft Edge WebView2 Runtime. |
 | Lights stay one color during screen sync | Check the **Display** card at the top of the Screen sync page, and each light's Display setting. With two displays, pick the one you watch. |
-| Screen sync works on the desktop but not in a game | Turn off adaptive sync (G-SYNC, FreeSync or variable refresh rate) on the monitor or in the NVIDIA Control Panel. With it on, the game's frames skip the Windows desktop, so screen capture sees black. |
+| Screen sync works on the desktop but freezes or goes dark in a game | Turn on **Compatibility mode** in the Capture card on the Screen sync page. Some games skip the Windows desktop, for example with adaptive sync (G-SYNC, FreeSync or variable refresh rate) on, and the normal capture then sees an old or black picture. Compatibility mode reads what the display shows instead. Run `python tools\capture_test.py` and switch to the game to compare both methods. |
 | The lights go dark for Netflix, Disney+ and similar | Streaming services block screen capture of their video as copy protection, so WiZard sees a black picture. Music sync can follow their sound instead. |
 | Colors look washed out | Raise Color intensity, or switch Color mode to Dominant. |
 | Music sync does nothing | Make sure sound plays through the default output device. If the page says music sync needs one more package, run `python -m pip install soundcard` and restart the app. |

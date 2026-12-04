@@ -238,6 +238,7 @@ class Controller:
                      "kind": eng.kind if eng else None,
                      "fps": round(eng.actual_fps, 1) if eng else 0,
                      "bpm": round(getattr(eng, "bpm", 0) or 0) if eng else 0,
+                     "capture": getattr(eng, "capture_note", "") if eng else "",
                      "error": self.engine.error if self.engine and self.engine.error else None},
             "fade": self.fade_label if self.fade_job and self.fade_job.is_alive() else "",
             "sleep": {k: v for k, v in self.sleep_timers.items()},
@@ -812,7 +813,8 @@ class Controller:
                 eng = self.engine if self.syncing() else None
                 self.emit("live", {"colors": colors,
                                    "fps": round(eng.actual_fps, 1) if eng else 0,
-                                   "bpm": round(getattr(eng, "bpm", 0) or 0) if eng else 0})
+                                   "bpm": round(getattr(eng, "bpm", 0) or 0) if eng else 0,
+                                   "capture": getattr(eng, "capture_note", "") if eng else ""})
             time.sleep(1.0 / self.LIVE_FPS)
 
     def set_visible(self, visible):

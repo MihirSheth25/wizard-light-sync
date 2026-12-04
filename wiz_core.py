@@ -50,6 +50,7 @@ DEFAULTS = {
     "crop_left": 0,
     "crop_right": 0,
     "sample_step": 8,
+    "compat_capture": False,          # Compatibility mode: capture with DXGI Desktop Duplication (wiz_capture.py)
     "start_sync_on_launch": False,
     "launch_at_login": False,
     "restore_on_stop": True,     # older setting; now read only once, to set the first "When sync stops" choice
@@ -505,6 +506,7 @@ class BulbEngine(threading.Thread):
         self.current = {}        # ip -> (r, g, b, dimming) last sent
         self.hold_until = {}     # ip -> time; leave that bulb alone until then (Identify)
         self.error = None
+        self.capture_note = ""      # screen sync: what Compatibility mode is doing, shown under its switch
         self.actual_fps = 0.0
         self.saved_states = {}
         self.paused = set()      # lights switched off from the app while syncing; they rejoin when switched on
@@ -541,8 +543,12 @@ class BulbEngine(threading.Thread):
         self._sock.settimeout(0.5)
         try:
             self.loop(self._sock)
-        except Exception as exc:  # shown in the UI
-            self.error = f"{type(exc).__name__}: {exc}"
+        except Exception as exc:  # shown in the UI, with the file and line, and printed in full to the console
+            import traceback
+            traceback.print_exc()
+            tb = traceback.extract_tb(exc.__traceback__)
+            where = f" ({os.path.basename(tb[-1].filename)}, line {tb[-1].lineno})" if tb else ""
+            self.error = f"{type(exc).__name__}: {exc}{where}"
         finally:
             s = self.get_settings()
             if self.finish or s.get("restore_on_stop", True):
@@ -665,82 +671,120 @@ class ScreenEngine(BulbEngine):
         smooth, last_sent = {}, {}
         prev_luma, motion = {}, {}      # per (display, area): last frame's brightness map and the motion level
         frames, fps_t0 = 0, time.perf_counter()
+        self.dx, self.dx_failed = None, False
         grabber = getattr(mss, "MSS", None) or mss.mss
-        with grabber() as sct:
-            while not self.stop_event.is_set():
-                t0 = time.perf_counter()
-                s = self.get_settings()
-                bulbs = self.enabled_bulbs(s)
-                for ip in bulbs:
-                    self.remember(ip)
+        try:
+            with grabber() as sct:
+                self._screen_loop(sock, sct, smooth, last_sent, prev_luma, motion, frames, fps_t0)
+        finally:
+            self._compat(False)
 
-                main_idx = s["monitor"] if 0 < s["monitor"] < len(sct.monitors) else 1
-                step = max(1, int(s["sample_step"]))
-                frames_now = {}       # display -> its prepared frame, grabbed once per frame and only if needed
+    def _compat(self, want):
+        """Start or stop Compatibility mode capture to match the setting. Returns the capturer or None."""
+        if want and self.dx is None and not self.dx_failed:
+            try:
+                from wiz_capture import DxgiCapture
+                self.dx = DxgiCapture()
+                self.capture_note = "Compatibility mode is on."
+            except Exception as exc:        # not Windows, or DirectX refused: keep using the normal method
+                self.dx_failed = True
+                self.capture_note = f"Compatibility mode could not start, so the normal method is used. {exc}"
+        elif not want:
+            if self.dx is not None:
+                try:
+                    self.dx.close()
+                except Exception:
+                    pass
+            self.dx, self.dx_failed, self.capture_note = None, False, ""
+        return self.dx
 
-                def frame_of(idx):
-                    if idx not in frames_now:
-                        shot = np.asarray(sct.grab(sct.monitors[idx]))
-                        fr = crop_margins(shot[::step, ::step, 2::-1], s)
-                        frames_now[idx] = strip_black_bars(fr) if s["ignore_black_bars"] else fr
-                    return frames_now[idx]
+    def _screen_loop(self, sock, sct, smooth, last_sent, prev_luma, motion, frames, fps_t0):
+        while not self.stop_event.is_set():
+            t0 = time.perf_counter()
+            s = self.get_settings()
+            bulbs = self.enabled_bulbs(s)
+            for ip in bulbs:
+                self.remember(ip)
+            dx = self._compat(bool(s.get("compat_capture")))
+            if dx is not None:
+                trouble = dx.problems()
+                self.capture_note = ("Compatibility mode is on, but a display is using the normal method for now. "
+                                     + trouble[0]) if trouble else "Compatibility mode is on."
 
-                picked = {}           # (display, screen area) -> its color this frame, shared by lights on it
-                boost = max(0.0, min(100.0, float(s.get("motion_boost", 0)))) / 100
-                for ip, b in bulbs.items():
-                    if self.held(ip):
-                        last_sent.pop(ip, None)
-                        continue
-                    own = b.get("display", 0)     # 0 means: follow the display chosen on the Screen sync page
-                    idx = own if isinstance(own, int) and 0 < own < len(sct.monitors) else main_idx
-                    zone = b.get("zone", "Full screen")
-                    area = valid_area(b.get("area")) if zone == "Custom area" else None
-                    key = (idx, zone, area)
-                    if key not in picked:
-                        region = crop_zone(frame_of(idx), zone, area)
-                        picked[key] = pick_color(region, s["color_mode"], s["saturation"])
-                        if boost:
-                            motion[key] = motion_level(region, prev_luma, key, motion.get(key, 0.0))
-                    r, g, bl, bright = picked[key]
-                    a = max(0.0, min(0.95, float(s["smoothing"])))
-                    new = np.array([r, g, bl, bright], dtype=np.float32)
-                    prev = smooth.get(ip)
-                    val = new if prev is None else prev * a + new * (1 - a)
-                    smooth[ip] = val
-                    sr, sg, sb, sbright = (float(x) for x in val)
+            main_idx = s["monitor"] if 0 < s["monitor"] < len(sct.monitors) else 1
+            step = max(1, int(s["sample_step"]))
+            frames_now = {}       # display -> its prepared frame, grabbed once per frame and only if needed
 
-                    if s["brightness_mode"] == "Fixed":
-                        dim = s["fixed_brightness"]
-                    else:
-                        lo, hi = s["min_brightness"], max(s["min_brightness"], s["max_brightness"])
-                        dim = lo + (hi - lo) * min(1.0, sbright * s["brightness_gain"])
+            def frame_of(idx):
+                if idx not in frames_now:
+                    shot = None
+                    if dx is not None:
+                        try:
+                            shot = dx.grab(sct.monitors[idx], step)
+                        except Exception as exc:
+                            self.capture_note = f"Compatibility mode hit a problem, so the normal method is used. {exc}"
+                    if shot is None:
+                        shot = np.asarray(sct.grab(sct.monitors[idx]))[::step, ::step]
+                    fr = crop_margins(shot[..., 2::-1], s)
+                    frames_now[idx] = strip_black_bars(fr) if s["ignore_black_bars"] else fr
+                return frames_now[idx]
+
+            picked = {}           # (display, screen area) -> its color this frame, shared by lights on it
+            boost = max(0.0, min(100.0, float(s.get("motion_boost", 0)))) / 100
+            for ip, b in bulbs.items():
+                if self.held(ip):
+                    last_sent.pop(ip, None)
+                    continue
+                own = b.get("display", 0)     # 0 means: follow the display chosen on the Screen sync page
+                idx = own if isinstance(own, int) and 0 < own < len(sct.monitors) else main_idx
+                zone = b.get("zone", "Full screen")
+                area = valid_area(b.get("area")) if zone == "Custom area" else None
+                key = (idx, zone, area)
+                if key not in picked:
+                    region = crop_zone(frame_of(idx), zone, area)
+                    picked[key] = pick_color(region, s["color_mode"], s["saturation"])
                     if boost:
-                        dim = min(100, dim + boost * motion.get(key, 0.0) * 40)
-                    dim = int(max(10, min(100, dim * b.get("brightness_scale", 100) / 100)))
+                        motion[key] = motion_level(region, prev_luma, key, motion.get(key, 0.0))
+                r, g, bl, bright = picked[key]
+                a = max(0.0, min(0.95, float(s["smoothing"])))
+                new = np.array([r, g, bl, bright], dtype=np.float32)
+                prev = smooth.get(ip)
+                val = new if prev is None else prev * a + new * (1 - a)
+                smooth[ip] = val
+                sr, sg, sb, sbright = (float(x) for x in val)
 
-                    is_dark = sbright < s["dark_threshold"] or max(sr, sg, sb) < 1
-                    if is_dark and s["dark_scene"] == "Keep last color" and ip in last_sent:
-                        continue
-                    if is_dark and s["dark_scene"] == "Turn off":
-                        if last_sent.get(ip) != ("off",):
-                            bulb_send(sock, ip, {"state": False})
-                            last_sent[ip] = ("off",)
-                            self.current[ip] = (0, 0, 0, 0)
-                    elif is_dark:
-                        if last_sent.get(ip) != ("dark",):
-                            bulb_send(sock, ip, {"state": True, "temp": 2700, "dimming": 10})
-                            last_sent[ip] = ("dark",)
-                            self.current[ip] = (255, 170, 90, 10)
-                    else:
-                        self.send_color(ip, (sr, sg, sb), dim, last_sent, s["change_threshold"])
+                if s["brightness_mode"] == "Fixed":
+                    dim = s["fixed_brightness"]
+                else:
+                    lo, hi = s["min_brightness"], max(s["min_brightness"], s["max_brightness"])
+                    dim = lo + (hi - lo) * min(1.0, sbright * s["brightness_gain"])
+                if boost:
+                    dim = min(100, dim + boost * motion.get(key, 0.0) * 40)
+                dim = int(max(10, min(100, dim * b.get("brightness_scale", 100) / 100)))
 
-                frames += 1
-                now = time.perf_counter()
-                if now - fps_t0 >= 1.0:
-                    self.actual_fps = frames / (now - fps_t0)
-                    frames, fps_t0 = 0, now
-                fps = max(1.0, min(20.0, float(s["fps"])))
-                self.stop_event.wait(max(0.0, 1.0 / fps - (time.perf_counter() - t0)))
+                is_dark = sbright < s["dark_threshold"] or max(sr, sg, sb) < 1
+                if is_dark and s["dark_scene"] == "Keep last color" and ip in last_sent:
+                    continue
+                if is_dark and s["dark_scene"] == "Turn off":
+                    if last_sent.get(ip) != ("off",):
+                        bulb_send(sock, ip, {"state": False})
+                        last_sent[ip] = ("off",)
+                        self.current[ip] = (0, 0, 0, 0)
+                elif is_dark:
+                    if last_sent.get(ip) != ("dark",):
+                        bulb_send(sock, ip, {"state": True, "temp": 2700, "dimming": 10})
+                        last_sent[ip] = ("dark",)
+                        self.current[ip] = (255, 170, 90, 10)
+                else:
+                    self.send_color(ip, (sr, sg, sb), dim, last_sent, s["change_threshold"])
+
+            frames += 1
+            now = time.perf_counter()
+            if now - fps_t0 >= 1.0:
+                self.actual_fps = frames / (now - fps_t0)
+                frames, fps_t0 = 0, now
+            fps = max(1.0, min(20.0, float(s["fps"])))
+            self.stop_event.wait(max(0.0, 1.0 / fps - (time.perf_counter() - t0)))
 
 
 # ---------------------------------------------------------------- music
