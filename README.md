@@ -8,6 +8,9 @@
 
 > WiZard is an unofficial, independent project. It is not affiliated with, endorsed by or sponsored by Signify, WiZ Connected or Philips. "WiZ" and "Philips" are trademarks of their owners and are used here only to say which bulbs the app works with. See [Legal](#legal).
 
+<p align="center"><img src="docs/demo.gif" width="860" alt="WiZard interface demo with simulated lights"></p>
+<p align="center"><em>The interface, recorded from the development preview with simulated lights.</em></p>
+
 ## What it does
 
 WiZard talks to WiZ bulbs over your home Wi-Fi. Nothing goes through a cloud service, and changes reach the bulbs right away.
@@ -185,6 +188,12 @@ A November 2026 pass made the busiest code paths several times faster without ch
 python tools\dev_server.py
 ```
 
+### Tests and contributing
+
+The tests need no bulbs: `python -m pip install -r requirements-dev.txt`, then `python -m pytest`.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), the [roadmap](ROADMAP.md) and [using the engine in your own code](docs/ENGINE.md).
+
 ## Project layout
 
 | Path | What it is |
@@ -201,8 +210,10 @@ python tools\dev_server.py
 | `tools/capture_test.py` | Compares the normal capture and Compatibility mode on your PC, for example in a game |
 | `tools/collect_licenses.py` | Gathers the license files that ship with the .exe and the installer |
 | `installer/` | Installer script and artwork (NSIS) |
-| `docs/` | Performance notes and the screenshots in this README |
+| `docs/` | Performance notes, the engine guide, the demo and the screenshots |
+| `tests/` | Automated tests, with a simulated bulb |
 | `requirements.txt` | Python packages the app needs |
+| `requirements-dev.txt` | The above plus the test runner |
 | `THIRD_PARTY_NOTICES.md` | Licenses of the packages WiZard uses |
 
 ## Troubleshooting
